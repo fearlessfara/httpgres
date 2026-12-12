@@ -134,11 +134,23 @@ Compose sets `HTTPGRES_TLS_TERMINATED_EXTERNALLY=true`. Prefer placing TLS termi
 | `HTTPGRES_STATEMENT_TIMEOUT_MS` | `30000` | Statement timeout |
 | `HTTPGRES_ACQUIRE_TIMEOUT_MS` | `5000` | Pool acquire timeout |
 | `HTTPGRES_CONNECT_TIMEOUT_MS` | `5000` | Connect timeout |
-| `HTTPGRES_MAX_REQUEST_BYTES` | `10485760` | Request body limit |
-| `HTTPGRES_MAX_RESPONSE_BYTES` | `10485760` | Response size limit |
+| `HTTPGRES_IDLE_TIMEOUT_SECS` | `30` | Pool idle connection timeout |
+| `HTTPGRES_MAX_LIFETIME_SECS` | `900` | Max connection lifetime |
+| `HTTPGRES_IDLE_CLEANUP_INTERVAL_SECS` | `15` | Background idle pool cleanup interval |
+| `HTTPGRES_MAX_REQUEST_BYTES` | `1048576` | Request body limit |
+| `HTTPGRES_MAX_RESPONSE_BYTES` | `4194304` | Response size limit |
 | `HTTPGRES_MAX_WS_SESSIONS` | `128` | Max concurrent WebSocket sessions |
 | `HTTPGRES_WS_IDLE_TIMEOUT_MS` | `300000` | Idle WS session timeout |
 | `HTTPGRES_WS_MAX_MESSAGE_BYTES` | `16777216` | Max WS binary message size |
+| `HTTPGRES_TLS_CERT` / `HTTPGRES_TLS_KEY` | _(unset)_ | In-process rustls cert/key paths |
+| `HTTPGRES_TLS_TERMINATED_EXTERNALLY` | `false` | Allow plain HTTP behind a TLS proxy |
+| `HTTPGRES_TRUSTED_LOCAL` | `false` | Allow plain HTTP on non-loopback binds (lab only) |
+| `HTTPGRES_TRUST_FORWARDED_HEADERS` | `false` | Trust `X-Forwarded-For` / `X-Real-IP` for auth lockout |
+| `HTTPGRES_AUTH_MAX_FAILURES` | `10` | Failures before lockout |
+| `HTTPGRES_AUTH_FAILURE_WINDOW_SECS` | `60` | Failure counting window |
+| `HTTPGRES_AUTH_LOCKOUT_SECS` | `60` | Lockout duration |
+| `HTTPGRES_AUTH_TRACKER_MAX_KEYS` | `10000` | Max tracked (IP, user) keys |
+| `HTTPGRES_OTEL_ENDPOINT` | _(unset)_ | Optional OTLP HTTP endpoint |
 | `HTTPGRES_LOG_FORMAT` | `text` | `text` or `json` |
 
 Bridge-specific: `HTTPGRES_BRIDGE_LISTEN`, `HTTPGRES_BRIDGE_ENDPOINT`, `HTTPGRES_BRIDGE_MAX_SESSIONS`, `HTTPGRES_BRIDGE_IDLE_TIMEOUT_MS`.
