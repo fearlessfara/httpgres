@@ -4,9 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository = "https://github.com/httpgres/httpgres"
+homepage.workspace = true
+readme.workspace = true
+authors.workspace = true
 rust-version.workspace = true
 description = "Official async HTTPgres HTTP SQL client"
 publish = ["crates-io"]
+keywords = ["postgresql", "http", "client", "serverless", "neon"]
+categories = ["database", "network-programming", "web-programming::http-client"]
 
 [dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }

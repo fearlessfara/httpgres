@@ -6,10 +6,22 @@ HTTPgres is a Rust PostgreSQL gateway that exposes SQL over HTTP and native Post
 
 ## Quick start
 
+Five-minute path: [docs/quick-start.md](docs/quick-start.md).
+
 ### Prerequisites
 
 - Rust 1.88+ (stable)
 - PostgreSQL 14+ (local or Docker Compose)
+
+### Docker Compose
+
+```bash
+docker compose up --build
+# gateway: http://127.0.0.1:8080
+# demo users: httpgres_a / password_a → db_a (see examples/docker-compose/init.sql)
+```
+
+Compose sets `HTTPGRES_TLS_TERMINATED_EXTERNALLY=true`. Prefer TLS termination (Caddy, Traefik, nginx, Cloudflare Tunnel) in front for production — see [docs/tls.md](docs/tls.md) and [docs/deployment.md](docs/deployment.md).
 
 ### Run against local Postgres
 
@@ -35,7 +47,7 @@ curl -s http://127.0.0.1:8080/sql \
   -d '{"query":"SELECT $1::int AS n","params":[42]}'
 ```
 
-### Query with `@httpgres/client`
+### Official drivers & Neon SDK
 
 ```js
 import { httpgres } from '@httpgres/client';
@@ -44,63 +56,9 @@ const sql = httpgres('postgresql://httpgres_a:password_a@localhost/db_a', {
   endpoint: 'http://127.0.0.1:8080',
 });
 const rows = await sql`SELECT ${42}::int AS n`;
-console.log(rows);
 ```
 
-### Query with `@neondatabase/serverless` (HTTP)
-
-```js
-import { neon, neonConfig } from '@neondatabase/serverless';
-
-neonConfig.fetchEndpoint = 'http://127.0.0.1:8080/sql';
-
-const sql = neon('postgresql://httpgres_a:password_a@localhost/db_a');
-const rows = await sql`SELECT ${42}::int AS n`;
-console.log(rows);
-```
-
-### WebSocket + Neon `Client` (interactive sessions)
-
-```js
-import { Client, neonConfig } from '@neondatabase/serverless';
-import ws from 'ws';
-
-neonConfig.webSocketConstructor = ws;
-neonConfig.useSecureWebSocket = false;
-neonConfig.wsProxy = () => '127.0.0.1:8080/v2';
-neonConfig.pipelineConnect = false;
-
-const client = new Client('postgresql://httpgres_a:password_a@localhost/db_a');
-await client.connect();
-await client.query('BEGIN');
-// ...
-await client.end();
-```
-
-### Universal TCP bridge (psql / libpq / ORMs)
-
-```bash
-# terminal 1: gateway
-cargo run -p httpgres -- --listen-addr 127.0.0.1:8080 --upstream-host 127.0.0.1
-
-# terminal 2: bridge (localhost by default)
-cargo run -p httpgres -- bridge \
-  --listen 127.0.0.1:5433 \
-  --endpoint ws://127.0.0.1:8080/v2
-
-# terminal 3: any PostgreSQL client
-psql "postgresql://httpgres_a:password_a@127.0.0.1:5433/db_a"
-```
-
-### Docker Compose
-
-```bash
-docker compose up --build
-# gateway: http://127.0.0.1:8080
-# demo users: httpgres_a / password_a → db_a (see examples/docker-compose/init.sql)
-```
-
-Compose sets `HTTPGRES_TLS_TERMINATED_EXTERNALLY=true`. Prefer placing TLS termination (Caddy, Traefik, nginx, Cloudflare Tunnel) in front for production — see [docs/tls.md](docs/tls.md).
+Neon HTTP/WS and bridge examples: [docs/neon-compatibility.md](docs/neon-compatibility.md), [docs/websocket.md](docs/websocket.md).
 
 ## Features
 
@@ -119,6 +77,8 @@ Compose sets `HTTPGRES_TLS_TERMINATED_EXTERNALLY=true`. Prefer placing TLS termi
 - TLS enforcement + optional in-process rustls; proxy/Tunnel termination documented
 - Auth rate limiting / brute-force lockout (never logs secrets)
 - Optional OpenTelemetry OTLP hooks (Prometheus `/metrics` retained)
+- Multi-arch Docker/Buildx + release artifact workflows (publish gated)
+- Reproducible multi-transport benchmarks (`tests/benchmarks`)
 - Apache-2.0 license
 
 ## Configuration
@@ -155,6 +115,8 @@ Compose sets `HTTPGRES_TLS_TERMINATED_EXTERNALLY=true`. Prefer placing TLS termi
 
 Bridge-specific: `HTTPGRES_BRIDGE_LISTEN`, `HTTPGRES_BRIDGE_ENDPOINT`, `HTTPGRES_BRIDGE_MAX_SESSIONS`, `HTTPGRES_BRIDGE_IDLE_TIMEOUT_MS`.
 
+Auth & pooling deep-dives: [docs/authentication.md](docs/authentication.md), [docs/pooling.md](docs/pooling.md).
+
 ## Development
 
 ```bash
@@ -189,27 +151,35 @@ cd python && python -m pip install -e "../../../drivers/python[orm,dev]" && pyth
 
 Integration tests expect Postgres on `127.0.0.1:5432` with users from `examples/docker-compose/init.sql` (or set `HTTPGRES_TEST_PG_HOST` / `HTTPGRES_TEST_PG_PORT`). See also [tests/app-emulation/README.md](tests/app-emulation/README.md).
 
-> **Note:** This environment may not include Docker. Tests use a real Postgres instance (Compose service containers in GitHub Actions; local Postgres otherwise). Packages are **not** published to npm/crates.io/PyPI yet.
+> **Note:** Packages and container images are **not** published to npm/crates.io/PyPI/GHCR/Docker Hub until authorised. See [docs/distribution.md](docs/distribution.md).
 
 ## Documentation
 
-- [HTTP SQL protocol](docs/protocol.md)
-- [HTTP vs WebSocket compatibility](docs/http-vs-websocket.md)
-- [WebSocket wire transport + bridge](docs/websocket.md)
-- [ORM compatibility matrix](docs/orm-compatibility.md)
-- [TLS deployment](docs/tls.md)
-- [Threat model](docs/threat-model.md)
-- [ADR 0001 — Rust stack](docs/adr/0001-rust-stack.md)
-- [ADR 0002 — Neon HTTP compatibility](docs/adr/0002-neon-http-compatibility.md)
-- [ADR 0003 — Identity-isolated pooling](docs/adr/0003-identity-isolated-pooling.md)
-- [ADR 0004 — WebSocket wire proxy](docs/adr/0004-websocket-wire-proxy.md)
-- [TypeScript client](drivers/typescript/README.md)
-- [Python client](drivers/python/README.md)
-- [Drizzle integration](integrations/drizzle/README.md)
-- [SQLAlchemy integration](integrations/sqlalchemy/README.md)
-- [App-emulation integration tests](tests/app-emulation/README.md)
-- [Known gaps](docs/milestone-1-gaps.md)
-- [Benchmarks (method + results)](docs/benchmarks.md)
+| Topic | Doc |
+|-------|-----|
+| Five-minute quick start | [docs/quick-start.md](docs/quick-start.md) |
+| Docker / Kubernetes / Tunnel | [docs/deployment.md](docs/deployment.md) |
+| Authentication & connection strings | [docs/authentication.md](docs/authentication.md) |
+| Connection pooling | [docs/pooling.md](docs/pooling.md) |
+| HTTP SQL protocol | [docs/protocol.md](docs/protocol.md) |
+| HTTP vs WebSocket | [docs/http-vs-websocket.md](docs/http-vs-websocket.md) |
+| WebSocket + bridge | [docs/websocket.md](docs/websocket.md) |
+| Neon compatibility | [docs/neon-compatibility.md](docs/neon-compatibility.md) |
+| Official drivers | [docs/drivers.md](docs/drivers.md) |
+| ORM compatibility matrix | [docs/orm-compatibility.md](docs/orm-compatibility.md) |
+| TLS | [docs/tls.md](docs/tls.md) |
+| Production security | [docs/security.md](docs/security.md) |
+| Threat model | [docs/threat-model.md](docs/threat-model.md) |
+| Known limitations | [docs/limitations.md](docs/limitations.md) |
+| Troubleshooting | [docs/troubleshooting.md](docs/troubleshooting.md) |
+| Contributing | [docs/contributing.md](docs/contributing.md) |
+| Distribution (gated publish) | [docs/distribution.md](docs/distribution.md) |
+| Benchmarks (method + results) | [docs/benchmarks.md](docs/benchmarks.md) |
+| App-emulation tests | [tests/app-emulation/README.md](tests/app-emulation/README.md) |
+| AWS Lambda example | [examples/aws-lambda/](examples/aws-lambda/) |
+| Cloudflare Tunnel example | [examples/cloudflare-tunnel/](examples/cloudflare-tunnel/) |
+| Kubernetes manifest | [deploy/kubernetes/httpgres.yaml](deploy/kubernetes/httpgres.yaml) |
+| ADRs | [docs/adr/](docs/adr/) |
 
 ### Benchmarks
 
@@ -223,7 +193,7 @@ HTTPGRES_BENCH_SMOKE=1 ./tests/benchmarks/scripts/run-benchmarks.sh
 
 ## Not yet delivered
 
-Prisma/Kysely verified suites, interactive ORM sessions beyond HTTP batches, mutual TLS / gateway bearer tokens, and multi-arch release publishing remain planned. See [ORM compatibility](docs/orm-compatibility.md) and [milestone gaps](docs/milestone-1-gaps.md). **Do not publish packages until authorised.**
+Prisma/Kysely verified suites, interactive ORM sessions beyond HTTP batches, mutual TLS / gateway bearer tokens, and published multi-arch images/packages remain open. See [docs/limitations.md](docs/limitations.md). **Do not publish packages until authorised.**
 
 ## License
 

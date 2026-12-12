@@ -3,6 +3,24 @@
   "version": "0.1.0",
   "description": "Official HTTPgres TypeScript/JavaScript HTTP SQL client",
   "license": "Apache-2.0",
+  "author": "HTTPgres contributors",
+  "homepage": "https://github.com/httpgres/httpgres/tree/main/drivers/typescript",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/httpgres/httpgres.git",
+    "directory": "drivers/typescript"
+  },
+  "bugs": {
+    "url": "https://github.com/httpgres/httpgres/issues"
+  },
+  "keywords": [
+    "postgresql",
+    "postgres",
+    "httpgres",
+    "neon",
+    "serverless",
+    "sql"
+  ],
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -20,13 +38,15 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test test/client.test.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepack": "npm run build"
   },
   "engines": {
     "node": ">=18"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

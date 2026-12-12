@@ -69,7 +69,7 @@
 
 - Mutual TLS client authentication (planned).
 - Gateway-level bearer tokens replacing Postgres passwords.
-- Full WebSocket session auth at the HTTP upgrade layer (WS PR may add; stubs for session limits exist on main).
+- Extra gateway auth on the WebSocket upgrade beyond Postgres startup credentials (sessions authenticate via the wire protocol).
 - Automatic upstream Postgres TLS negotiation (network isolation assumed for Compose).
 
 ## Residual risks

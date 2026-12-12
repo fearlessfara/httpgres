@@ -5,15 +5,10 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { neon, neonConfig } from "@neondatabase/serverless";
 
-process.env.HTTPGRES_TEST_GATEWAY_PORT ||= "18191";
+import { DATABASE_URL, PG_HOST, createGatewayHarness } from "./harness.mjs";
 
-const {
-  DATABASE_URL,
-  ENDPOINT,
-  spawnGateway,
-  stopGateway,
-  waitHealthy,
-} = await import("./harness.mjs");
+const { endpoint, spawnGateway, stopGateway, waitHealthy } =
+  createGatewayHarness(18191);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const sqlDir = path.resolve(__dirname, "../sql");
@@ -23,7 +18,7 @@ let gateway;
 test.before(async () => {
   gateway = spawnGateway();
   await waitHealthy();
-  neonConfig.fetchEndpoint = `${ENDPOINT}/sql`;
+  neonConfig.fetchEndpoint = `${endpoint}/sql`;
 });
 
 test.after(async () => {
@@ -75,7 +70,7 @@ test("Neon HTTP: CRUD", async () => {
 test("Neon HTTP: warm-pool wrong password rejected", async () => {
   const good = neon(DATABASE_URL);
   await good`SELECT 1`;
-  const bad = neon(`postgresql://httpgres_a:wrong@${process.env.HTTPGRES_TEST_PG_HOST || "127.0.0.1"}/db_a`);
+  const bad = neon(`postgresql://httpgres_a:wrong@${PG_HOST}/db_a`);
   await assert.rejects(() => bad`SELECT 1`);
   await good`SELECT 2`;
 });
