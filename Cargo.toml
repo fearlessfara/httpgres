@@ -22,8 +22,13 @@ default-members = [
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/fearlessfara/httpgres"
+repository = "https://github.com/httpgres/httpgres"
+homepage = "https://github.com/httpgres/httpgres"
+readme = "README.md"
+authors = ["HTTPgres contributors"]
 rust-version = "1.88"
+# Keep crates unpublished until distribution is explicitly authorised (spec §19).
+publish = false
 
 [workspace.dependencies]
 anyhow = "1"

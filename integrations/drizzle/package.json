@@ -3,6 +3,23 @@
   "version": "0.1.0",
   "description": "Drizzle ORM helper for @httpgres/client (HTTP / Neon-compatible)",
   "license": "Apache-2.0",
+  "author": "HTTPgres contributors",
+  "homepage": "https://github.com/httpgres/httpgres/tree/main/integrations/drizzle",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/httpgres/httpgres.git",
+    "directory": "integrations/drizzle"
+  },
+  "bugs": {
+    "url": "https://github.com/httpgres/httpgres/issues"
+  },
+  "keywords": [
+    "drizzle",
+    "orm",
+    "httpgres",
+    "postgresql",
+    "neon"
+  ],
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

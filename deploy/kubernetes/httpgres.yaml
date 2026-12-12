@@ -1,0 +1,95 @@
+# Minimal HTTPgres Deployment + Service.
+# Terminate TLS at Ingress / Gateway API / Cloudflare Tunnel.
+# Replace UPSTREAM_* and image reference before apply.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: httpgres
+  labels:
+    app.kubernetes.io/name: httpgres
+data:
+  HTTPGRES_LISTEN_ADDR: "0.0.0.0:8080"
+  HTTPGRES_UPSTREAM_HOST: "postgres.databases.svc.cluster.local"
+  HTTPGRES_UPSTREAM_PORT: "5432"
+  HTTPGRES_TLS_TERMINATED_EXTERNALLY: "true"
+  HTTPGRES_LOG_FORMAT: "json"
+  HTTPGRES_MAX_CONNECTIONS: "50"
+  HTTPGRES_MAX_CONNECTIONS_PER_POOL: "8"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: httpgres
+  labels:
+    app.kubernetes.io/name: httpgres
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: httpgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: httpgres
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: httpgres
+          # Replace with GHCR image once publishing is authorised.
+          image: ghcr.io/httpgres/httpgres:0.1.0
+          imagePullPolicy: IfNotPresent
+          args: []
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: httpgres
+          env:
+            - name: RUST_LOG
+              value: info
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: httpgres
+  labels:
+    app.kubernetes.io/name: httpgres
+spec:
+  selector:
+    app.kubernetes.io/name: httpgres
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

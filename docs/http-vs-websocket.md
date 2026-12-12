@@ -1,6 +1,6 @@
 # HTTP vs WebSocket compatibility
 
-HTTPgres exposes two complementary transports. Milestone 1 + official HTTP drivers implement **stateless HTTPS only**. WebSocket wire mode and the TCP bridge are planned separately.
+HTTPgres exposes two complementary transports: **stateless HTTPS** (primary serverless path) and **stateful WebSocket** wire proxy (interactive sessions). A local TCP→WS **bridge** lets unmodified `libpq` clients use the WebSocket path.
 
 ## What HTTP mode supports
 
@@ -19,16 +19,16 @@ HTTPgres exposes two complementary transports. Milestone 1 + official HTTP drive
 
 | Capability | Status |
 |------------|--------|
-| Interactive `BEGIN` / `COMMIT` / `ROLLBACK` sessions | Requires WebSocket |
-| Savepoints | Requires WebSocket |
-| Server-side cursors | Requires WebSocket |
-| Session GUCs / `SET` lasting across requests | Requires WebSocket |
-| Temporary tables across requests | Requires WebSocket |
-| Prepared statements reused across requests | Requires WebSocket |
-| `LISTEN` / `NOTIFY` | Requires WebSocket |
-| `COPY` | Requires WebSocket |
-| PostgreSQL cancellation protocol | Partial — HTTP can abort the client request; full PG cancel is WebSocket-era |
-| Drop-in replacement for `psycopg`/`pg` session semantics | Use future bridge |
+| Interactive `BEGIN` / `COMMIT` / `ROLLBACK` sessions | Use WebSocket `/v2` or `httpgres bridge` |
+| Savepoints | WebSocket / bridge |
+| Server-side cursors | WebSocket / bridge |
+| Session GUCs / `SET` lasting across requests | WebSocket / bridge |
+| Temporary tables across requests | WebSocket / bridge |
+| Prepared statements reused across requests | WebSocket / bridge |
+| `LISTEN` / `NOTIFY` | WebSocket / bridge |
+| `COPY` | WebSocket / bridge |
+| PostgreSQL cancellation protocol | Partial on HTTP (client abort); full cancel via WS/native |
+| Drop-in replacement for `psycopg`/`pg` session semantics | Use `httpgres bridge` |
 
 ## Driver packaging notes
 
@@ -52,6 +52,6 @@ See **[orm-compatibility.md](./orm-compatibility.md)** for the verified / partia
 | Kysely | **Partial** (untested Neon-HTTP-style path) | — |
 
 - **HTTP-friendly**: serverless ORMs / query builders that issue discrete statements or atomic batches (Drizzle via neon-http + `@httpgres/client`).
-- **Needs WebSocket or bridge**: interactive sessions (`db.transaction` callbacks, SQLAlchemy non-AUTOCOMMIT sessions, TypeORM, JDBC). Use `/v2` WS or `httpgres bridge` (on `main` since PR #2).
+- **Needs WebSocket or bridge**: interactive sessions (`db.transaction` callbacks, SQLAlchemy non-AUTOCOMMIT sessions, TypeORM, JDBC). Use `/v2` WS or `httpgres bridge`.
 
 Do not claim full ORM compatibility until integration tests pass against the appropriate transport.

@@ -16,6 +16,8 @@ integrations/**/node_modules/
 integrations/**/dist/
 drivers/python/**/__pycache__/
 drivers/python/**/*.egg-info/
+drivers/python/dist/
+drivers/typescript/*.tgz
 *.egg-info/
 drivers/python/.pytest_cache/
 integrations/**/.pytest_cache/

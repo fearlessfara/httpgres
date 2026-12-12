@@ -46,7 +46,9 @@ This package speaks Neon-compatible `POST /sql` only:
 | AbortSignal cancellation | Prepared-statement sessions |
 | Structured SQLSTATE errors | COPY, temporary tables, session GUCs |
 
-Use the future WebSocket driver / TCP bridge for session-oriented ORM features.
+Use WebSocket `/v2` or `httpgres bridge` with a conventional `pg` client for session-oriented ORM features. See [docs/websocket.md](../../docs/websocket.md).
+
+Packages are prepared for npm but **not published** until authorised — install from this directory.
 
 ## License
 

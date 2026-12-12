@@ -2,7 +2,7 @@
 
 Status values: **verified** (integration tests against real Postgres + HTTPgres), **partial** (technically plausible / documented path, not fully tested), **unsupported** (blocked on missing transport or adapter work).
 
-WebSocket wire proxy + TCP bridge are on `main` (merged PR #2). Interactive session ORM work can use WS/bridge; this PR verifies HTTP-mode ORM paths.
+WebSocket wire proxy + TCP bridge are on `main`. Interactive session ORM work can use WS/bridge; HTTP-mode ORM paths are what the current integration suites verify.
 
 ## Matrix
 
