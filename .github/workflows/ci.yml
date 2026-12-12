@@ -192,6 +192,9 @@ jobs:
           PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -f examples/docker-compose/init.sql
       - name: Build gateway
         run: cargo build -p httpgres
+      - name: Build @httpgres/client
+        working-directory: drivers/typescript
+        run: npm install && npm run build
       - name: Drizzle integration tests
         working-directory: integrations/drizzle
         run: npm install && npm test

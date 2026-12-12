@@ -45,6 +45,7 @@ Requires a built gateway binary and live Postgres (same roles as `examples/docke
 
 ```bash
 cargo build -p httpgres
+# build:client runs automatically via npm test (dist/ of @httpgres/client is gitignored)
 cd integrations/drizzle && npm install && npm test
 ```
 
