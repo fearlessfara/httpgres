@@ -1,0 +1,63 @@
+name: Stage npm packages
+
+on:
+  push:
+    branches: [release/npm-staging]
+    paths: [.github/workflows/npm-stage.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: httpgres-npm-bootstrap
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build and pack the TypeScript client and Drizzle integration
+        run: |
+          npm ci --prefix drivers/typescript
+          npm run build --prefix drivers/typescript
+          npm ci --prefix integrations/drizzle
+          npm exec --prefix integrations/drizzle -- tsc -p integrations/drizzle/tsconfig.json
+          mkdir npm-packages
+          npm pack ./drivers/typescript --pack-destination npm-packages
+          npm pack ./integrations/drizzle --pack-destination npm-packages
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-packages
+          path: npm-packages/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  stage:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-packages
+          path: npm-packages
+      - name: Install an npm CLI with staged publishing support
+        run: npm install --global npm@11.20.0
+      - name: Stage first versions for npm maintainer review
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGING_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo '::error::Add the temporary NPM_STAGING_TOKEN Actions secret and rerun this job.'
+            exit 1
+          fi
+          npm stage publish ./npm-packages/httpgres-client-0.1.0.tgz --access public
+          npm stage publish ./npm-packages/httpgres-drizzle-0.1.0.tgz --access public
