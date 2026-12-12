@@ -181,61 +181,101 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
 
 async fn pipe(
     socket: WebSocket,
-    mut tcp: TcpStream,
+    tcp: TcpStream,
     idle_timeout: Duration,
 ) -> Result<(), anyhow::Error> {
     let (mut ws_tx, mut ws_rx) = socket.split();
-    let mut tcp_buf = vec![0u8; 64 * 1024];
-    let mut last_activity = tokio::time::Instant::now();
+    let (mut tcp_read, mut tcp_write) = tcp.into_split();
+    let last_activity = Arc::new(AtomicU64::new(now_ms()));
 
-    loop {
-        let idle_left = idle_timeout.saturating_sub(last_activity.elapsed());
-        if idle_left.is_zero() {
-            metrics::counter!("httpgres_ws_idle_timeouts_total").increment(1);
-            break;
+    // Serialize all WebSocket writes onto one task so ping/pong and upstream
+    // data never contend on the sink (and so each direction stays concurrent).
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<Message>(32);
+
+    let activity = Arc::clone(&last_activity);
+    let out_tx_ping = out_tx.clone();
+    let ws_to_tcp = async {
+        while let Some(msg) = ws_rx.next().await {
+            match msg? {
+                Message::Binary(data) => {
+                    tcp_write.write_all(&data).await?;
+                    activity.store(now_ms(), Ordering::Relaxed);
+                }
+                Message::Ping(p) => {
+                    let _ = out_tx_ping.send(Message::Pong(p)).await;
+                    activity.store(now_ms(), Ordering::Relaxed);
+                }
+                Message::Pong(_) => {
+                    activity.store(now_ms(), Ordering::Relaxed);
+                }
+                Message::Close(_) => break,
+                Message::Text(_) => {
+                    return Err(anyhow::anyhow!("unexpected text WebSocket frame"));
+                }
+            }
         }
+        Ok::<_, anyhow::Error>(())
+    };
 
-        tokio::select! {
-            biased;
-            msg = ws_rx.next() => {
-                match msg {
-                    Some(Ok(Message::Binary(data))) => {
-                        tcp.write_all(&data).await?;
-                        last_activity = tokio::time::Instant::now();
-                    }
-                    Some(Ok(Message::Ping(p))) => {
-                        ws_tx.send(Message::Pong(p)).await?;
-                        last_activity = tokio::time::Instant::now();
-                    }
-                    Some(Ok(Message::Pong(_))) => {
-                        last_activity = tokio::time::Instant::now();
-                    }
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Ok(Message::Text(_))) => {
-                        return Err(anyhow::anyhow!("unexpected text WebSocket frame"));
-                    }
-                    Some(Err(e)) => return Err(e.into()),
-                }
+    let activity = Arc::clone(&last_activity);
+    let out_tx_tcp = out_tx.clone();
+    let tcp_to_ws = async {
+        let mut tcp_buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = tcp_read.read(&mut tcp_buf).await?;
+            if n == 0 {
+                let _ = out_tx_tcp.send(Message::Close(None)).await;
+                break;
             }
-            read = tcp.read(&mut tcp_buf) => {
-                match read {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        ws_tx
-                            .send(Message::Binary(tcp_buf[..n].to_vec().into()))
-                            .await?;
-                        last_activity = tokio::time::Instant::now();
-                    }
-                    Err(e) => return Err(e.into()),
-                }
-            }
-            _ = tokio::time::sleep(idle_left) => {
-                metrics::counter!("httpgres_ws_idle_timeouts_total").increment(1);
+            out_tx_tcp
+                .send(Message::Binary(tcp_buf[..n].to_vec().into()))
+                .await
+                .map_err(|_| anyhow::anyhow!("websocket writer closed"))?;
+            activity.store(now_ms(), Ordering::Relaxed);
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    drop(out_tx);
+
+    let writer = async {
+        while let Some(msg) = out_rx.recv().await {
+            let is_close = matches!(msg, Message::Close(_));
+            ws_tx.send(msg).await?;
+            if is_close {
                 break;
             }
         }
-    }
+        Ok::<_, anyhow::Error>(())
+    };
 
-    let _ = ws_tx.send(Message::Close(None)).await;
+    let activity = Arc::clone(&last_activity);
+    let idle_watchdog = async {
+        let mut ticker = tokio::time::interval(Duration::from_secs(1));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            let last = activity.load(Ordering::Relaxed);
+            let idle = now_ms().saturating_sub(last);
+            if idle >= idle_timeout.as_millis() as u64 {
+                metrics::counter!("httpgres_ws_idle_timeouts_total").increment(1);
+                return Err(anyhow::anyhow!("websocket idle timeout"));
+            }
+        }
+    };
+
+    tokio::select! {
+        r = ws_to_tcp => r?,
+        r = tcp_to_ws => r?,
+        r = writer => r?,
+        r = idle_watchdog => r?,
+    }
     Ok(())
+}
+
+fn now_ms() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }

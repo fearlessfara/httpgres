@@ -209,6 +209,17 @@ Integration tests expect Postgres on `127.0.0.1:5432` with users from `examples/
 - [SQLAlchemy integration](integrations/sqlalchemy/README.md)
 - [App-emulation integration tests](tests/app-emulation/README.md)
 - [Known gaps](docs/milestone-1-gaps.md)
+- [Benchmarks (method + results)](docs/benchmarks.md)
+
+### Benchmarks
+
+```bash
+# Full lab suite (starts a release gateway unless one is already healthy):
+./tests/benchmarks/scripts/run-benchmarks.sh
+
+# CI-style smoke:
+HTTPGRES_BENCH_SMOKE=1 ./tests/benchmarks/scripts/run-benchmarks.sh
+```
 
 ## Not yet delivered
 

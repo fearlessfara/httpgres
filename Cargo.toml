@@ -7,6 +7,7 @@ members = [
     "crates/httpgres",
     "crates/client",
     "tests/integration",
+    "tests/benchmarks",
 ]
 default-members = [
     "crates/httpgres-protocol",
