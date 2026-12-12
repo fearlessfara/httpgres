@@ -1,0 +1,152 @@
+use base64::Engine;
+use blake3::Hasher;
+use thiserror::Error;
+use url::Url;
+
+/// Opaque credential identity derived from a password without retaining plaintext.
+///
+/// Used as part of pool keys. Never log the digest as a "password fingerprint"
+/// in user-facing telemetry with high cardinality; prefer opaque pool ids.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CredentialIdentity([u8; 32]);
+
+impl CredentialIdentity {
+    pub fn from_password(password: &str) -> Self {
+        let mut hasher = Hasher::new();
+        hasher.update(b"httpgres-credential-v1:");
+        hasher.update(password.as_bytes());
+        Self(*hasher.finalize().as_bytes())
+    }
+
+    /// Short hex for internal diagnostics only (never metrics labels).
+    pub fn debug_hex(&self) -> String {
+        hex_encode(&self.0[..8])
+    }
+}
+
+impl std::fmt::Debug for CredentialIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CredentialIdentity(***)")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedCredentials {
+    pub username: String,
+    pub password: String,
+    pub database: String,
+    pub identity: CredentialIdentity,
+}
+
+#[derive(Debug, Error)]
+pub enum AuthParseError {
+    #[error("missing credentials")]
+    Missing,
+    #[error("invalid authorization header")]
+    InvalidHeader,
+    #[error("invalid connection string: {0}")]
+    InvalidConnectionString(String),
+    #[error("connection string missing username")]
+    MissingUsername,
+    #[error("connection string missing password")]
+    MissingPassword,
+    #[error("connection string missing database")]
+    MissingDatabase,
+}
+
+pub fn parse_connection_string(conn: &str) -> Result<ParsedCredentials, AuthParseError> {
+    let normalized = if conn.starts_with("postgres://") || conn.starts_with("postgresql://") {
+        conn.to_string()
+    } else {
+        format!("postgresql://{conn}")
+    };
+
+    let url = Url::parse(&normalized)
+        .map_err(|e| AuthParseError::InvalidConnectionString(e.to_string()))?;
+
+    let username = url.username().to_string();
+    if username.is_empty() {
+        return Err(AuthParseError::MissingUsername);
+    }
+
+    let password = url
+        .password()
+        .ok_or(AuthParseError::MissingPassword)?
+        .to_string();
+
+    let database = url
+        .path()
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    if database.is_empty() {
+        return Err(AuthParseError::MissingDatabase);
+    }
+
+    let identity = CredentialIdentity::from_password(&password);
+    Ok(ParsedCredentials {
+        username,
+        password,
+        database,
+        identity,
+    })
+}
+
+pub fn parse_basic_auth(header: &str) -> Result<(String, String), AuthParseError> {
+    let rest = header
+        .strip_prefix("Basic ")
+        .or_else(|| header.strip_prefix("basic "))
+        .ok_or(AuthParseError::InvalidHeader)?;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(rest.trim())
+        .map_err(|_| AuthParseError::InvalidHeader)?;
+    let decoded = String::from_utf8(decoded).map_err(|_| AuthParseError::InvalidHeader)?;
+    let (user, pass) = decoded
+        .split_once(':')
+        .ok_or(AuthParseError::InvalidHeader)?;
+    if user.is_empty() {
+        return Err(AuthParseError::MissingUsername);
+    }
+    Ok((user.to_string(), pass.to_string()))
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0xf) as usize] as char);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_connection_string() {
+        let c = parse_connection_string("postgresql://alice:s3cret@db.example/app").unwrap();
+        assert_eq!(c.username, "alice");
+        assert_eq!(c.password, "s3cret");
+        assert_eq!(c.database, "app");
+        assert_eq!(c.identity, CredentialIdentity::from_password("s3cret"));
+    }
+
+    #[test]
+    fn different_passwords_different_identity() {
+        assert_ne!(
+            CredentialIdentity::from_password("a"),
+            CredentialIdentity::from_password("b")
+        );
+    }
+
+    #[test]
+    fn basic_auth() {
+        let (u, p) = parse_basic_auth("Basic YWxpY2U6c2VjcmV0").unwrap();
+        assert_eq!(u, "alice");
+        assert_eq!(p, "secret");
+    }
+}

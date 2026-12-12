@@ -1,0 +1,11 @@
+/target
+**/*.rs.bk
+.idea/
+.vscode/
+.env
+.env.*
+!.env.example
+node_modules/
+tests/neon-compat/node_modules/
+*.log
+.DS_Store

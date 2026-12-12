@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/httpgres-protocol",
+    "crates/httpgres-pool",
+    "crates/httpgres",
+    "tests/integration",
+]
+default-members = [
+    "crates/httpgres-protocol",
+    "crates/httpgres-pool",
+    "crates/httpgres",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/fearlessfara/httpgres"
+rust-version = "1.88"
+
+[workspace.dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["http1", "http2", "json", "tokio", "query"] }
+base64 = "0.22"
+blake3 = "1"
+bytes = "1"
+clap = { version = "4", features = ["derive", "env"] }
+http = "1"
+httpgres-pool = { path = "crates/httpgres-pool" }
+httpgres-protocol = { path = "crates/httpgres-protocol" }
+metrics = "0.24"
+metrics-exporter-prometheus = "0.16"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["limit", "timeout", "trace", "request-id"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
