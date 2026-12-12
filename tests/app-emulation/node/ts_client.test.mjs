@@ -5,16 +5,10 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { httpgres } from "@httpgres/client";
+import { DATABASE_URL, createGatewayHarness } from "./harness.mjs";
 
-process.env.HTTPGRES_TEST_GATEWAY_PORT ||= "18193";
-
-const {
-  DATABASE_URL,
-  ENDPOINT,
-  spawnGateway,
-  stopGateway,
-  waitHealthy,
-} = await import("./harness.mjs");
+const { endpoint, spawnGateway, stopGateway, waitHealthy } =
+  createGatewayHarness(18193);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const sqlDir = path.resolve(__dirname, "../sql");
@@ -31,7 +25,7 @@ test.after(async () => {
 });
 
 test("official TS client: migrate + seed + query", async () => {
-  const sql = httpgres(DATABASE_URL, { endpoint: ENDPOINT });
+  const sql = httpgres(DATABASE_URL, { endpoint });
   const schema = readFileSync(path.join(sqlDir, "001_schema.sql"), "utf8");
   const seed = readFileSync(path.join(sqlDir, "002_seed.sql"), "utf8");
 
@@ -55,7 +49,7 @@ test("official TS client: migrate + seed + query", async () => {
 });
 
 test("official TS client: CRUD + atomic batch", async () => {
-  const sql = httpgres(DATABASE_URL, { endpoint: ENDPOINT });
+  const sql = httpgres(DATABASE_URL, { endpoint });
   await sql`CREATE TABLE IF NOT EXISTS app_emul_ts_crud (id int primary key, v text)`;
   await sql`DELETE FROM app_emul_ts_crud`;
 

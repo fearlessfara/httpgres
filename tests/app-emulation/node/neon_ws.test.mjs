@@ -3,15 +3,10 @@ import test from "node:test";
 import { Client, neonConfig } from "@neondatabase/serverless";
 import ws from "ws";
 
-process.env.HTTPGRES_TEST_GATEWAY_PORT ||= "18192";
+import { DATABASE_URL, createGatewayHarness } from "./harness.mjs";
 
-const {
-  DATABASE_URL,
-  spawnGateway,
-  stopGateway,
-  waitHealthy,
-  WS_HOST,
-} = await import("./harness.mjs");
+const { wsHost, spawnGateway, stopGateway, waitHealthy } =
+  createGatewayHarness(18192);
 
 let gateway;
 
@@ -20,7 +15,7 @@ test.before(async () => {
   await waitHealthy();
   neonConfig.webSocketConstructor = ws;
   neonConfig.useSecureWebSocket = false;
-  neonConfig.wsProxy = () => `${WS_HOST}/v2`;
+  neonConfig.wsProxy = () => `${wsHost}/v2`;
   neonConfig.pipelineConnect = false;
   neonConfig.forceDisablePgSSL = true;
 });

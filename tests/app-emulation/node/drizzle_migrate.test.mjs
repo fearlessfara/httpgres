@@ -4,16 +4,10 @@ import { integer, pgTable, serial, text } from "drizzle-orm/pg-core";
 import { eq, sql } from "drizzle-orm";
 
 import { createHttpgresDrizzle } from "@httpgres/drizzle";
+import { DATABASE_URL, createGatewayHarness } from "./harness.mjs";
 
-process.env.HTTPGRES_TEST_GATEWAY_PORT ||= "18194";
-
-const {
-  DATABASE_URL,
-  ENDPOINT,
-  spawnGateway,
-  stopGateway,
-  waitHealthy,
-} = await import("./harness.mjs");
+const { endpoint, spawnGateway, stopGateway, waitHealthy } =
+  createGatewayHarness(18194);
 
 const products = pgTable("app_emul_drizzle_products", {
   id: serial("id").primaryKey(),
@@ -34,7 +28,7 @@ test.after(async () => {
 });
 
 test("Drizzle: migrate (DDL) + seed + query + CRUD", async () => {
-  const db = createHttpgresDrizzle(DATABASE_URL, { endpoint: ENDPOINT });
+  const db = createHttpgresDrizzle(DATABASE_URL, { endpoint });
 
   // Feasible HTTP "migration": discrete DDL (drizzle-kit interactive txn needs WS).
   await db.execute(sql`DROP TABLE IF EXISTS app_emul_drizzle_products`);

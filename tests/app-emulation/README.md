@@ -32,3 +32,7 @@ cd python
 python -m pip install -e "../../../drivers/python[orm,dev]"
 python -m pytest -q
 ```
+
+Node files each call `createGatewayHarness(<unique port>)` so parallel
+`node --test` workers do not share one listen address.
+
