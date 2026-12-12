@@ -7,13 +7,15 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::Router;
-use httpgres_pool::{ExecuteError, QueryExecutor};
+use httpgres_pool::{ExecuteError, PoolError, QueryExecutor};
 use httpgres_protocol::{
     neon_header_names, parse_connection_string, BatchOptions, NeonBatchResult, NeonHeaders,
     NeonPayload,
 };
-use tracing::{info, warn};
+use tracing::{info, info_span, warn, Instrument};
 
+use crate::auth_limit::AuthCheck;
+use crate::client_addr::ClientAddr;
 use crate::state::AppState;
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -22,9 +24,27 @@ pub fn router() -> Router<Arc<AppState>> {
 
 async fn handle_sql(
     State(state): State<Arc<AppState>>,
+    client: ClientAddr,
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    let span = info_span!(
+        "httpgres.sql",
+        otel.kind = "server",
+        http.route = "/sql",
+        client.ip = %client.ip,
+    );
+    handle_sql_inner(state, client, headers, body)
+        .instrument(span)
+        .await
+}
+
+async fn handle_sql_inner(
+    state: Arc<AppState>,
+    client: ClientAddr,
+    headers: HeaderMap,
+    body: Bytes,
+) -> axum::response::Response {
     let started = Instant::now();
     metrics::counter!("httpgres_requests_total", "endpoint" => "sql").increment(1);
 
@@ -51,7 +71,7 @@ async fn handle_sql(
         Ok(c) => c,
         Err(e) => {
             // Never echo the connection string (contains password).
-            warn!(error = %e, "invalid connection string");
+            warn!(error = %e, client_ip = %client.ip, "invalid connection string");
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "invalid connection string",
@@ -59,6 +79,13 @@ async fn handle_sql(
             );
         }
     };
+
+    match state.auth_limiter.check(&client.ip, &creds.username) {
+        AuthCheck::Allow => {}
+        AuthCheck::Locked { retry_after_secs } => {
+            return locked_response(retry_after_secs);
+        }
+    }
 
     let neon_headers = match NeonHeaders::from_header_map(&headers) {
         Ok(h) => h,
@@ -76,9 +103,22 @@ async fn handle_sql(
         }
     };
 
-    let mut client = match state.pools.acquire(&creds).await {
-        Ok(c) => c,
+    let mut client_pg = match state.pools.acquire(&creds).await {
+        Ok(c) => {
+            state
+                .auth_limiter
+                .record_success(&client.ip, &creds.username);
+            c
+        }
         Err(e) => {
+            if matches!(e, PoolError::AuthFailed) {
+                let check = state
+                    .auth_limiter
+                    .record_failure(&client.ip, &creds.username);
+                if let AuthCheck::Locked { retry_after_secs } = check {
+                    return locked_response(retry_after_secs);
+                }
+            }
             let err = ExecuteError::from(e);
             return neon_err_response(err);
         }
@@ -88,7 +128,7 @@ async fn handle_sql(
         NeonPayload::Single(q) => {
             let array_mode = q.array_mode.unwrap_or(neon_headers.array_mode);
             QueryExecutor::execute_one(
-                &mut client,
+                &mut client_pg,
                 &q.query,
                 &q.pg_params(),
                 array_mode,
@@ -105,7 +145,7 @@ async fn handle_sql(
                 deferrable: neon_headers.deferrable,
             };
             QueryExecutor::execute_batch(
-                &mut client,
+                &mut client_pg,
                 &batch.queries,
                 &options,
                 neon_headers.array_mode,
@@ -128,6 +168,7 @@ async fn handle_sql(
             info!(
                 database = %creds.database,
                 user = %creds.username,
+                client_ip = %client.ip,
                 duration_ms = elapsed.as_millis() as u64,
                 "sql ok"
             );
@@ -140,6 +181,27 @@ async fn handle_sql(
         }
         Err(err) => neon_err_response(err),
     }
+}
+
+fn locked_response(retry_after_secs: u64) -> axum::response::Response {
+    metrics::counter!("httpgres_auth_rejected_total", "reason" => "lockout").increment(1);
+    let body = httpgres_protocol::NeonErrorBody {
+        message: "too many authentication failures; try again later".into(),
+        code: Some("28000".into()),
+        ..Default::default()
+    };
+    let mut response = (
+        StatusCode::TOO_MANY_REQUESTS,
+        [("content-type", "application/json")],
+        serde_json::to_vec(&body).unwrap_or_default(),
+    )
+        .into_response();
+    if let Ok(value) = axum::http::HeaderValue::from_str(&retry_after_secs.to_string()) {
+        response
+            .headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, value);
+    }
+    response
 }
 
 fn neon_err_response(err: ExecuteError) -> axum::response::Response {
