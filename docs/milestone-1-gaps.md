@@ -18,7 +18,7 @@
 |-----|----------------|----------------------|
 | In-process TLS (HTTPS / WSS) | Deferred; reverse-proxy TLS is the documented path | Terminate TLS at Caddy/Traefik/nginx/Cloudflare Tunnel |
 | Official HTTP drivers (`@httpgres/client`, `httpgres-client`, Python `httpgres`) | **Delivered** in drivers PR (HTTP mode only; not published) | — |
-| ORM integration suites (Drizzle, SQLAlchemy, …) | Needs verified adapters / WS for session ORMs | Neon HTTP driver for JS ORMs; bridge for session-oriented SQLAlchemy |
+| ORM integration suites (Drizzle, SQLAlchemy, …) | **HTTP verified**: Drizzle + SQLAlchemy AUTOCOMMIT (see `docs/orm-compatibility.md`). Interactive sessions / Prisma / Kysely still open | Use HTTP batches; WS/bridge for session ORMs |
 | Neon experimental `subtls` Postgres-SSL-over-WS | Out of scope | `forceDisablePgSSL=true` + reverse-proxy `wss` |
 | testcontainers-based CI on all runners | Docker unavailable in some agent environments | Local Postgres + Compose service containers in GitHub Actions |
 | Multi-arch published images / crates.io / npm | Explicitly not publishing yet | Build from source / Compose |

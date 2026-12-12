@@ -42,7 +42,16 @@ The Rust **server** crate remains named `httpgres`; the Rust **client** crate is
 
 ## ORM expectations
 
-- **HTTP-friendly**: serverless ORMs / query builders that issue discrete statements or atomic batches (e.g. Drizzle via Neon HTTP adapter patterns).
-- **Needs WebSocket or bridge**: libraries that open a long-lived PG session (`node-postgres` Client transaction lifecycle, full SQLAlchemy session patterns relying on connection state, JDBC session features, etc.).
+See **[orm-compatibility.md](./orm-compatibility.md)** for the verified / partial / unsupported matrix.
+
+| ORM | HTTP status | Package / path |
+|-----|-------------|----------------|
+| Drizzle | **Verified** (CRUD + `db.batch`) | `integrations/drizzle` |
+| SQLAlchemy | **Verified** (AUTOCOMMIT Core + ORM + relationships) | `postgresql+httpgres://` / `integrations/sqlalchemy` |
+| Prisma | **Unsupported** (unverified) | — |
+| Kysely | **Partial** (untested Neon-HTTP-style path) | — |
+
+- **HTTP-friendly**: serverless ORMs / query builders that issue discrete statements or atomic batches (Drizzle via neon-http + `@httpgres/client`).
+- **Needs WebSocket or bridge**: interactive sessions (`db.transaction` callbacks, SQLAlchemy non-AUTOCOMMIT sessions, TypeORM, JDBC). Bridge lives on draft PR #2 (`cursor/httpgres-websocket-bridge-8580`); not merged here due to CI/`Cargo.lock` conflicts.
 
 Do not claim full ORM compatibility until integration tests pass against the appropriate transport.

@@ -37,9 +37,30 @@ async with await httpgres.connect_async(
         print(await cur.fetchall())
 ```
 
+## SQLAlchemy
+
+```bash
+pip install -e "./drivers/python[orm]"
+```
+
+```python
+from sqlalchemy import create_engine, text
+from sqlalchemy.pool import NullPool
+
+engine = create_engine(
+    "postgresql+httpgres://user:pass@localhost/db?endpoint=http://127.0.0.1:8080",
+    isolation_level="AUTOCOMMIT",
+    poolclass=NullPool,
+)
+with engine.connect() as conn:
+    print(conn.execute(text("SELECT 1")).scalar())
+```
+
+See `integrations/sqlalchemy/README.md` and `docs/orm-compatibility.md` for relationship/transaction limits and Alembic notes.
+
 ## HTTP vs WebSocket
 
-This package uses Neon-compatible `POST /sql` only. Interactive sessions, savepoints, cursors server-side, LISTEN/NOTIFY, and COPY require the future WebSocket transport / TCP bridge.
+This package uses Neon-compatible `POST /sql` only. Interactive sessions, savepoints, cursors server-side, LISTEN/NOTIFY, and COPY require the WebSocket transport / TCP bridge (draft PR #2).
 
 ## License
 

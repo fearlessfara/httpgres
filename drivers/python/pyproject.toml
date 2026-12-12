@@ -23,6 +23,12 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+sqlalchemy = ["sqlalchemy>=2.0,<3"]
+orm = ["sqlalchemy>=2.0,<3", "alembic>=1.13"]
+
+[project.entry-points."sqlalchemy.dialects"]
+"httpgres" = "httpgres.sqlalchemy:HttpgresDialect"
+"postgresql.httpgres" = "httpgres.sqlalchemy:HttpgresDialect"
 
 [tool.setuptools.packages.find]
 where = ["src"]

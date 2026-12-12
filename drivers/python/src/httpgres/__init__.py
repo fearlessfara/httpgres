@@ -16,6 +16,8 @@ from .errors import (
 )
 from . import dbapi
 
+# SQLAlchemy dialect is imported lazily via entry points / httpgres.sqlalchemy
+
 __all__ = [
     "connect",
     "connect_async",
