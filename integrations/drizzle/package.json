@@ -1,0 +1,44 @@
+{
+  "name": "@httpgres/drizzle",
+  "version": "0.1.0",
+  "description": "Drizzle ORM helper for @httpgres/client (HTTP / Neon-compatible)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build:client": "npm install --prefix ../../drivers/typescript && npm run build --prefix ../../drivers/typescript",
+    "build": "npm run build:client && tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/drizzle.test.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "peerDependencies": {
+    "@httpgres/client": "*",
+    "drizzle-orm": "^0.45.0"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.0.0"
+  },
+  "devDependencies": {
+    "@httpgres/client": "file:../../drivers/typescript",
+    "@types/node": "^22.10.2",
+    "drizzle-orm": "^0.45.4",
+    "typescript": "^5.7.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -7,5 +7,16 @@
 !.env.example
 node_modules/
 tests/neon-compat/node_modules/
+drivers/typescript/node_modules/
+drivers/typescript/dist/
+integrations/**/node_modules/
+integrations/**/dist/
+drivers/python/**/__pycache__/
+drivers/python/**/*.egg-info/
+*.egg-info/
+drivers/python/.pytest_cache/
+integrations/**/.pytest_cache/
+integrations/**/__pycache__/
 *.log
 .DS_Store
+.venv/

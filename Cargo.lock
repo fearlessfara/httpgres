@@ -739,6 +739,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "httpgres-client"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "httpgres",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "httpgres-integration"
 version = "0.1.0"
 dependencies = [
@@ -1529,6 +1544,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "http-body-util",

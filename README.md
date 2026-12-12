@@ -2,7 +2,7 @@
 
 **Any PostgreSQL. Any runtime. One HTTPS endpoint.**
 
-HTTPgres is a Rust PostgreSQL gateway that exposes SQL over HTTP and native PostgreSQL wire protocol over WebSockets for serverless and edge runtimes. It includes Neon HTTP/WS compatibility, identity-isolated pooling, atomic batch transactions, and an optional local TCP→WebSocket bridge for unmodified clients.
+HTTPgres is a Rust PostgreSQL gateway that exposes SQL over HTTP and native PostgreSQL wire protocol over WebSockets for serverless and edge runtimes. It includes Neon HTTP/WS compatibility, identity-isolated pooling, atomic batch transactions, official HTTP drivers, and an optional local TCP→WebSocket bridge for unmodified clients.
 
 ## Quick start
 
@@ -33,6 +33,18 @@ curl -s http://127.0.0.1:8080/sql \
   -H 'Neon-Raw-Text-Output: true' \
   -H 'Neon-Array-Mode: true' \
   -d '{"query":"SELECT $1::int AS n","params":[42]}'
+```
+
+### Query with `@httpgres/client`
+
+```js
+import { httpgres } from '@httpgres/client';
+
+const sql = httpgres('postgresql://httpgres_a:password_a@localhost/db_a', {
+  endpoint: 'http://127.0.0.1:8080',
+});
+const rows = await sql`SELECT ${42}::int AS n`;
+console.log(rows);
 ```
 
 ### Query with `@neondatabase/serverless` (HTTP)
@@ -94,6 +106,8 @@ Place TLS termination (Caddy, Traefik, nginx, Cloudflare Tunnel) in front for pr
 
 - Neon-compatible `POST /sql` (single query + atomic batches)
 - Native `POST /v1/query`
+- Official HTTP drivers: `@httpgres/client`, Rust `httpgres-client`, Python `httpgres`
+- ORM: Drizzle (`integrations/drizzle`) and SQLAlchemy dialect `postgresql+httpgres://` (verified over HTTP)
 - Stateful WebSocket wire proxy (`/v2`, `/ws`) with session pinning
 - `httpgres bridge` local TCP→WS for unmodified drivers
 - PostgreSQL username/password as source of truth (no credential registration)
@@ -130,29 +144,51 @@ Bridge-specific: `HTTPGRES_BRIDGE_LISTEN`, `HTTPGRES_BRIDGE_ENDPOINT`, `HTTPGRES
 
 ```bash
 cargo test -p httpgres-protocol
+cargo test -p httpgres-bridge --lib
+cargo test -p httpgres-client -- --test-threads=1
 cargo test -p httpgres-integration -- --test-threads=1
 
-# Neon driver smoke test (requires gateway + Postgres)
+# Official TypeScript client (builds gateway binary first)
+cargo build -p httpgres
+cd drivers/typescript && npm install && npm test
+
+# Official Python client
+cd drivers/python && pip install -e ".[dev]" && pytest
+
+# Drizzle ORM integration
+cd integrations/drizzle && npm install && npm test
+
+# SQLAlchemy dialect integration
+cd drivers/python && pip install -e ".[orm,dev]"
+cd ../.. && python -m pytest -q integrations/sqlalchemy
+
+# Neon driver smoke test (HTTP + WebSocket; requires gateway + Postgres)
 cd tests/neon-compat && npm install && npm run test:all
 ```
 
 Integration tests expect Postgres on `127.0.0.1:5432` with users from `examples/docker-compose/init.sql` (or set `HTTPGRES_TEST_PG_HOST` / `HTTPGRES_TEST_PG_PORT`).
 
-> **Note:** This environment may not include Docker. Tests use a real Postgres instance (testcontainers/compose when Docker is available; local Postgres otherwise).
+> **Note:** This environment may not include Docker. Tests use a real Postgres instance (Compose service containers in GitHub Actions; local Postgres otherwise). Packages are **not** published to npm/crates.io/PyPI yet.
 
 ## Documentation
 
 - [HTTP SQL protocol](docs/protocol.md)
+- [HTTP vs WebSocket compatibility](docs/http-vs-websocket.md)
 - [WebSocket wire transport + bridge](docs/websocket.md)
+- [ORM compatibility matrix](docs/orm-compatibility.md)
 - [ADR 0001 — Rust stack](docs/adr/0001-rust-stack.md)
 - [ADR 0002 — Neon HTTP compatibility](docs/adr/0002-neon-http-compatibility.md)
 - [ADR 0003 — Identity-isolated pooling](docs/adr/0003-identity-isolated-pooling.md)
 - [ADR 0004 — WebSocket wire proxy](docs/adr/0004-websocket-wire-proxy.md)
+- [TypeScript client](drivers/typescript/README.md)
+- [Python client](drivers/python/README.md)
+- [Drizzle integration](integrations/drizzle/README.md)
+- [SQLAlchemy integration](integrations/sqlalchemy/README.md)
 - [Known gaps](docs/milestone-1-gaps.md)
 
 ## Not yet delivered
 
-Official TS/Rust/Python clients, ORM integration suites, in-process TLS, multi-arch release publishing, and full security hardening are planned next. See [milestone gaps](docs/milestone-1-gaps.md) and the product acceptance criteria for the full roadmap. **Do not publish packages until authorised.**
+Prisma/Kysely verified suites, interactive ORM sessions beyond HTTP batches, in-process TLS, multi-arch release publishing, and full security hardening remain planned. See [ORM compatibility](docs/orm-compatibility.md) and [milestone gaps](docs/milestone-1-gaps.md). **Do not publish packages until authorised.**
 
 ## License
 
