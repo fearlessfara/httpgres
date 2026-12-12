@@ -1,0 +1,23 @@
+name: Check crates.io package
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/crates-io-check.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/client/**'
+
+permissions:
+  contents: read
+
+jobs:
+  rust-client:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify the Rust client package
+        run: cargo publish --dry-run --locked --package httpgres-client
