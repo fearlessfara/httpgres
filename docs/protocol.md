@@ -159,6 +159,12 @@ Response rows are objects keyed by column name.
 | `GET /ready` | Readiness |
 | `GET /metrics` | Prometheus metrics |
 
+## WebSocket wire transport
+
+See [websocket.md](websocket.md) for the stateful PostgreSQL wire-over-WebSocket
+protocol (`/v2`, `/ws`), Neon `wsProxy` compatibility, the local TCP bridge, and
+documented limitations.
+
 ## Limits
 
 Configurable via CLI / env:
@@ -167,6 +173,7 @@ Configurable via CLI / env:
 - response size (`HTTPGRES_MAX_RESPONSE_BYTES`)
 - statement timeout (`HTTPGRES_STATEMENT_TIMEOUT_MS`)
 - pool / connection caps
+- WebSocket session cap / idle timeout / max message size (`HTTPGRES_MAX_WS_SESSIONS`, `HTTPGRES_WS_IDLE_TIMEOUT_MS`, `HTTPGRES_WS_MAX_MESSAGE_BYTES`)
 
 ## Security notes
 
@@ -174,3 +181,4 @@ Configurable via CLI / env:
 - Metrics use opaque numeric `pool_id` values — never password hashes or connection strings.
 - Wrong passwords never receive a connection from a pool authenticated under a different password for the same username.
 - Upstream host/port come only from server configuration (SSRF protection).
+- WebSocket `?address=` (Neon) is ignored for routing; sessions are never multiplexed.

@@ -3,9 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test.mjs"
+    "test": "node --test test.mjs",
+    "test:ws": "node --test ws-test.mjs",
+    "test:all": "node --test test.mjs ws-test.mjs"
   },
   "dependencies": {
-    "@neondatabase/serverless": "^1.0.1"
+    "@neondatabase/serverless": "^1.0.1",
+    "ws": "^8.18.0"
   }
 }

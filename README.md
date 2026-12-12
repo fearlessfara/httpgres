@@ -2,7 +2,7 @@
 
 **Any PostgreSQL. Any runtime. One HTTPS endpoint.**
 
-HTTPgres is a Rust PostgreSQL gateway that exposes SQL over HTTP for serverless and edge runtimes. Milestone 1 delivers Neon HTTP compatibility, identity-isolated pooling, and atomic batch transactions against unmodified PostgreSQL.
+HTTPgres is a Rust PostgreSQL gateway that exposes SQL over HTTP and native PostgreSQL wire protocol over WebSockets for serverless and edge runtimes. It includes Neon HTTP/WS compatibility, identity-isolated pooling, atomic batch transactions, and an optional local TCP→WebSocket bridge for unmodified clients.
 
 ## Quick start
 
@@ -35,17 +35,49 @@ curl -s http://127.0.0.1:8080/sql \
   -d '{"query":"SELECT $1::int AS n","params":[42]}'
 ```
 
-### Query with `@neondatabase/serverless`
+### Query with `@neondatabase/serverless` (HTTP)
 
 ```js
 import { neon, neonConfig } from '@neondatabase/serverless';
 
 neonConfig.fetchEndpoint = 'http://127.0.0.1:8080/sql';
-// Node / undici: allow HTTP cleartext if needed for local dev
 
 const sql = neon('postgresql://httpgres_a:password_a@localhost/db_a');
 const rows = await sql`SELECT ${42}::int AS n`;
 console.log(rows);
+```
+
+### WebSocket + Neon `Client` (interactive sessions)
+
+```js
+import { Client, neonConfig } from '@neondatabase/serverless';
+import ws from 'ws';
+
+neonConfig.webSocketConstructor = ws;
+neonConfig.useSecureWebSocket = false;
+neonConfig.wsProxy = () => '127.0.0.1:8080/v2';
+neonConfig.pipelineConnect = false;
+
+const client = new Client('postgresql://httpgres_a:password_a@localhost/db_a');
+await client.connect();
+await client.query('BEGIN');
+// ...
+await client.end();
+```
+
+### Universal TCP bridge (psql / libpq / ORMs)
+
+```bash
+# terminal 1: gateway
+cargo run -p httpgres -- --listen-addr 127.0.0.1:8080 --upstream-host 127.0.0.1
+
+# terminal 2: bridge (localhost by default)
+cargo run -p httpgres -- bridge \
+  --listen 127.0.0.1:5433 \
+  --endpoint ws://127.0.0.1:8080/v2
+
+# terminal 3: any PostgreSQL client
+psql "postgresql://httpgres_a:password_a@127.0.0.1:5433/db_a"
 ```
 
 ### Docker Compose
@@ -56,17 +88,19 @@ docker compose up --build
 # demo users: httpgres_a / password_a → db_a (see examples/docker-compose/init.sql)
 ```
 
-Place TLS termination (Caddy, Traefik, nginx, Cloudflare Tunnel) in front for production. The process listens on plain HTTP in this milestone.
+Place TLS termination (Caddy, Traefik, nginx, Cloudflare Tunnel) in front for production. The process listens on plain HTTP/WS in this milestone.
 
-## Features (milestone 1)
+## Features
 
 - Neon-compatible `POST /sql` (single query + atomic batches)
 - Native `POST /v1/query`
+- Stateful WebSocket wire proxy (`/v2`, `/ws`) with session pinning
+- `httpgres bridge` local TCP→WS for unmodified drivers
 - PostgreSQL username/password as source of truth (no credential registration)
 - Multi-database / multi-user on one gateway
-- Identity-isolated connection pools (wrong password never hits another identity’s pool)
+- Identity-isolated connection pools (HTTP path)
 - SQLSTATE error propagation
-- Timeouts and request/response size limits
+- Timeouts, request/response size limits, WS session limits + idle cleanup
 - `GET /health`, `/ready`, `/metrics`
 - Apache-2.0 license
 
@@ -77,7 +111,7 @@ Place TLS termination (Caddy, Traefik, nginx, Cloudflare Tunnel) in front for pr
 | `HTTPGRES_LISTEN_ADDR` | `0.0.0.0:8080` | Listen address |
 | `HTTPGRES_UPSTREAM_HOST` | `127.0.0.1` | Allowlisted Postgres host |
 | `HTTPGRES_UPSTREAM_PORT` | `5432` | Postgres port |
-| `HTTPGRES_MAX_CONNECTIONS` | `100` | Global connection cap |
+| `HTTPGRES_MAX_CONNECTIONS` | `100` | Global connection cap (HTTP pools) |
 | `HTTPGRES_MAX_CONNECTIONS_PER_POOL` | `8` | Per-identity pool size |
 | `HTTPGRES_MAX_POOLS` | `64` | Max identity pools |
 | `HTTPGRES_STATEMENT_TIMEOUT_MS` | `30000` | Statement timeout |
@@ -85,7 +119,12 @@ Place TLS termination (Caddy, Traefik, nginx, Cloudflare Tunnel) in front for pr
 | `HTTPGRES_CONNECT_TIMEOUT_MS` | `5000` | Connect timeout |
 | `HTTPGRES_MAX_REQUEST_BYTES` | `10485760` | Request body limit |
 | `HTTPGRES_MAX_RESPONSE_BYTES` | `10485760` | Response size limit |
+| `HTTPGRES_MAX_WS_SESSIONS` | `128` | Max concurrent WebSocket sessions |
+| `HTTPGRES_WS_IDLE_TIMEOUT_MS` | `300000` | Idle WS session timeout |
+| `HTTPGRES_WS_MAX_MESSAGE_BYTES` | `16777216` | Max WS binary message size |
 | `HTTPGRES_LOG_FORMAT` | `text` | `text` or `json` |
+
+Bridge-specific: `HTTPGRES_BRIDGE_LISTEN`, `HTTPGRES_BRIDGE_ENDPOINT`, `HTTPGRES_BRIDGE_MAX_SESSIONS`, `HTTPGRES_BRIDGE_IDLE_TIMEOUT_MS`.
 
 ## Development
 
@@ -94,7 +133,7 @@ cargo test -p httpgres-protocol
 cargo test -p httpgres-integration -- --test-threads=1
 
 # Neon driver smoke test (requires gateway + Postgres)
-cd tests/neon-compat && npm install && npm test
+cd tests/neon-compat && npm install && npm run test:all
 ```
 
 Integration tests expect Postgres on `127.0.0.1:5432` with users from `examples/docker-compose/init.sql` (or set `HTTPGRES_TEST_PG_HOST` / `HTTPGRES_TEST_PG_PORT`).
@@ -104,13 +143,16 @@ Integration tests expect Postgres on `127.0.0.1:5432` with users from `examples/
 ## Documentation
 
 - [HTTP SQL protocol](docs/protocol.md)
+- [WebSocket wire transport + bridge](docs/websocket.md)
 - [ADR 0001 — Rust stack](docs/adr/0001-rust-stack.md)
 - [ADR 0002 — Neon HTTP compatibility](docs/adr/0002-neon-http-compatibility.md)
 - [ADR 0003 — Identity-isolated pooling](docs/adr/0003-identity-isolated-pooling.md)
+- [ADR 0004 — WebSocket wire proxy](docs/adr/0004-websocket-wire-proxy.md)
+- [Known gaps](docs/milestone-1-gaps.md)
 
-## Not in this milestone
+## Not yet delivered
 
-Official TS/Rust/Python clients, WebSocket wire proxy, TCP bridge, ORM integration suites, multi-arch release publishing, and full security hardening are planned next. See the product acceptance criteria for the full roadmap.
+Official TS/Rust/Python clients, ORM integration suites, in-process TLS, multi-arch release publishing, and full security hardening are planned next. See [milestone gaps](docs/milestone-1-gaps.md) and the product acceptance criteria for the full roadmap. **Do not publish packages until authorised.**
 
 ## License
 
