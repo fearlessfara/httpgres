@@ -16,7 +16,9 @@ anyhow = { workspace = true }
 axum = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }
+futures-util = { workspace = true }
 http = { workspace = true }
+httpgres-bridge = { workspace = true }
 httpgres-pool = { workspace = true }
 httpgres-protocol = { workspace = true }
 metrics = { workspace = true }

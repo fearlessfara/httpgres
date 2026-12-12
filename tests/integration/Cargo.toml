@@ -9,6 +9,7 @@ publish = false
 anyhow = { workspace = true }
 axum = { workspace = true }
 httpgres = { path = "../../crates/httpgres" }
+httpgres-bridge = { workspace = true }
 httpgres-protocol = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde_json = { workspace = true }
@@ -19,3 +20,7 @@ base64 = { workspace = true }
 [[test]]
 name = "http_sql"
 path = "src/http_sql.rs"
+
+[[test]]
+name = "ws_bridge"
+path = "src/ws_bridge.rs"
