@@ -1,0 +1,168 @@
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
+use axum::routing::post;
+use axum::Router;
+use httpgres_pool::{ExecuteError, QueryExecutor};
+use httpgres_protocol::{
+    neon_header_names, parse_connection_string, BatchOptions, NeonBatchResult, NeonHeaders,
+    NeonPayload,
+};
+use tracing::{info, warn};
+
+use crate::state::AppState;
+
+pub fn router() -> Router<Arc<AppState>> {
+    Router::new().route("/sql", post(handle_sql))
+}
+
+async fn handle_sql(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> impl IntoResponse {
+    let started = Instant::now();
+    metrics::counter!("httpgres_requests_total", "endpoint" => "sql").increment(1);
+
+    if body.len() > state.max_request_bytes {
+        return json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "request body too large",
+            None,
+        );
+    }
+
+    let conn_header = headers
+        .get(neon_header_names::CONNECTION_STRING)
+        .and_then(|v| v.to_str().ok());
+    let Some(conn_str) = conn_header else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "missing Neon-Connection-String header",
+            Some("28000"),
+        );
+    };
+
+    let creds = match parse_connection_string(conn_str) {
+        Ok(c) => c,
+        Err(e) => {
+            // Never echo the connection string (contains password).
+            warn!(error = %e, "invalid connection string");
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "invalid connection string",
+                Some("28000"),
+            );
+        }
+    };
+
+    let neon_headers = match NeonHeaders::from_header_map(&headers) {
+        Ok(h) => h,
+        Err(e) => return json_error(StatusCode::BAD_REQUEST, &e, None),
+    };
+
+    let payload: NeonPayload = match serde_json::from_slice(&body) {
+        Ok(p) => p,
+        Err(e) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                &format!("invalid JSON body: {e}"),
+                None,
+            );
+        }
+    };
+
+    let mut client = match state.pools.acquire(&creds).await {
+        Ok(c) => c,
+        Err(e) => {
+            let err = ExecuteError::from(e);
+            return neon_err_response(err);
+        }
+    };
+
+    let result = match payload {
+        NeonPayload::Single(q) => {
+            let array_mode = q.array_mode.unwrap_or(neon_headers.array_mode);
+            QueryExecutor::execute_one(
+                &mut client,
+                &q.query,
+                &q.pg_params(),
+                array_mode,
+                neon_headers.raw_text_output,
+                state.max_response_bytes,
+            )
+            .await
+            .map(|r| serde_json::to_value(r).unwrap_or(serde_json::Value::Null))
+        }
+        NeonPayload::Batch(batch) => {
+            let options = BatchOptions {
+                isolation_level: neon_headers.isolation_level,
+                read_only: neon_headers.read_only,
+                deferrable: neon_headers.deferrable,
+            };
+            QueryExecutor::execute_batch(
+                &mut client,
+                &batch.queries,
+                &options,
+                neon_headers.array_mode,
+                neon_headers.raw_text_output,
+                state.max_response_bytes,
+            )
+            .await
+            .map(|results| {
+                serde_json::to_value(NeonBatchResult { results }).unwrap_or(serde_json::Value::Null)
+            })
+        }
+    };
+
+    let elapsed = started.elapsed();
+    metrics::histogram!("httpgres_request_duration_seconds", "endpoint" => "sql")
+        .record(elapsed.as_secs_f64());
+
+    match result {
+        Ok(value) => {
+            info!(
+                database = %creds.database,
+                user = %creds.username,
+                duration_ms = elapsed.as_millis() as u64,
+                "sql ok"
+            );
+            (
+                StatusCode::OK,
+                [("content-type", "application/json")],
+                serde_json::to_vec(&value).unwrap_or_default(),
+            )
+                .into_response()
+        }
+        Err(err) => neon_err_response(err),
+    }
+}
+
+fn neon_err_response(err: ExecuteError) -> axum::response::Response {
+    let (status, body) = err.to_neon_error();
+    metrics::counter!("httpgres_errors_total").increment(1);
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
+        [("content-type", "application/json")],
+        serde_json::to_vec(&body).unwrap_or_default(),
+    )
+        .into_response()
+}
+
+fn json_error(status: StatusCode, message: &str, code: Option<&str>) -> axum::response::Response {
+    let body = httpgres_protocol::NeonErrorBody {
+        message: message.to_string(),
+        code: code.map(str::to_string),
+        ..Default::default()
+    };
+    (
+        status,
+        [("content-type", "application/json")],
+        serde_json::to_vec(&body).unwrap_or_default(),
+    )
+        .into_response()
+}
