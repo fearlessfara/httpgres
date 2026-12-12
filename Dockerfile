@@ -8,12 +8,8 @@ WORKDIR /app
 
 COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
 COPY crates ./crates
-
-# Workspace lists test/bench members; omit them from image builds.
-RUN sed -i '/"tests\/integration",/d;/"tests\/benchmarks",/d' Cargo.toml
-
-RUN cargo build --release -p httpgres \
- && strip target/release/httpgres
+COPY tests ./tests
+RUN cargo build --release --locked -p httpgres
 
 FROM debian:bookworm-slim
 RUN apt-get update \

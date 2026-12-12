@@ -8,7 +8,9 @@ target
 **/__pycache__
 drivers
 integrations
-tests
+tests/*
+!tests/integration/
+!tests/benchmarks/
 examples
 docs
 deploy
