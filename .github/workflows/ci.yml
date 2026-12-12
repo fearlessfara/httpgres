@@ -37,10 +37,11 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy -p httpgres -p httpgres-pool -p httpgres-protocol -- -D warnings
+        run: cargo clippy -p httpgres -p httpgres-pool -p httpgres-protocol -p httpgres-bridge -- -D warnings
       - name: Test
         run: |
           cargo test -p httpgres-protocol
+          cargo test -p httpgres-bridge --lib
           cargo test -p httpgres-integration -- --test-threads=1
 
   neon-compat:
@@ -75,6 +76,8 @@ jobs:
           cargo build -p httpgres
           ./target/debug/httpgres --listen-addr 127.0.0.1:8080 --upstream-host 127.0.0.1 --upstream-port 5432 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/health && break; sleep 0.5; done
-      - name: Neon driver tests
+      - name: Neon driver tests (HTTP + WebSocket)
         working-directory: tests/neon-compat
-        run: npm install && npm test
+        env:
+          HTTPGRES_WS_HOST: 127.0.0.1:8080
+        run: npm install && npm run test:all

@@ -1,18 +1,21 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use httpgres_pool::{PoolConfig, PoolManager, UpstreamConfig};
 
-use crate::config::Args;
+use crate::config::ServeArgs;
+use crate::ws::WsSessionManager;
 
 pub struct AppState {
     pub pools: PoolManager,
+    pub ws: Arc<WsSessionManager>,
     pub max_request_bytes: usize,
     pub max_response_bytes: usize,
     pub ready: bool,
 }
 
 impl AppState {
-    pub fn from_args(args: &Args) -> Self {
+    pub fn from_args(args: &ServeArgs) -> Self {
         let upstream = UpstreamConfig {
             host: args.upstream_host.clone(),
             port: args.upstream_port,
@@ -28,8 +31,15 @@ impl AppState {
             acquire_timeout: Duration::from_millis(args.acquire_timeout_ms),
             statement_timeout: Duration::from_millis(args.statement_timeout_ms),
         };
+        let ws = Arc::new(WsSessionManager::new(
+            args.max_ws_sessions,
+            Duration::from_millis(args.ws_idle_timeout_ms),
+            Duration::from_millis(args.connect_timeout_ms),
+            args.ws_max_message_bytes,
+        ));
         Self {
             pools: PoolManager::new(upstream, pool_config),
+            ws,
             max_request_bytes: args.max_request_bytes,
             max_response_bytes: args.max_response_bytes,
             ready: true,

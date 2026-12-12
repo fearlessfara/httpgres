@@ -1,0 +1,17 @@
+[package]
+name = "httpgres-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Local TCP-to-WebSocket bridge for HTTPgres"
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+futures-util = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }

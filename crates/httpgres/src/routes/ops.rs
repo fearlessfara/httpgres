@@ -6,7 +6,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 
-use crate::metrics;
+use crate::metrics as prom;
 use crate::state::AppState;
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -21,6 +21,8 @@ async fn health() -> impl IntoResponse {
 }
 
 async fn ready(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    // Keep the gauge fresh for scrapers that only hit /ready.
+    metrics::gauge!("httpgres_websocket_sessions").set(state.ws.active() as f64);
     if state.ready {
         (StatusCode::OK, "ready")
     } else {
@@ -32,6 +34,6 @@ async fn prom_metrics() -> impl IntoResponse {
     (
         StatusCode::OK,
         [("content-type", "text/plain; version=0.0.4")],
-        metrics::render(),
+        prom::render(),
     )
 }
