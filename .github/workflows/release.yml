@@ -1,0 +1,137 @@
+name: release
+
+# Prepares reproducible release artifacts. Does NOT publish to crates.io, npm,
+# PyPI, Docker Hub, or GHCR unless an operator later enables an explicit step.
+# External publishing remains gated until authorised (spec §19).
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag to build (e.g. v0.1.0); uses ref name when empty"
+        type: string
+        required: false
+        default: ""
+      create_github_release:
+        description: "Create a draft GitHub Release with binaries + SBOM"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  binaries:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            artifact: httpgres-x86_64-unknown-linux-gnu
+            cross: false
+          - target: aarch64-unknown-linux-gnu
+            artifact: httpgres-aarch64-unknown-linux-gnu
+            cross: true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install aarch64 linker
+        if: matrix.cross
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+      - name: Build release binary
+        run: |
+          cargo build --release -p httpgres --target ${{ matrix.target }}
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            aarch64-linux-gnu-strip "target/${{ matrix.target }}/release/httpgres" || true
+          else
+            strip "target/${{ matrix.target }}/release/httpgres" || true
+          fi
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/httpgres" "dist/httpgres"
+          tar -C dist -czf "${{ matrix.artifact }}.tar.gz" httpgres
+          sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256"
+      - name: Package dry-runs (metadata only)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          set -euo pipefail
+          mkdir -p dist/package-dry-run
+          # crates.io: verify packaging without publish
+          cargo package -p httpgres-client --allow-dirty --no-verify 2>&1 | tee dist/package-dry-run/cargo-package-client.log || true
+          # npm: tarball without publish
+          (cd drivers/typescript && npm install && npm run build && npm pack --pack-destination ../../dist/package-dry-run)
+          # PyPI: sdist/wheel without upload
+          python3 -m pip install -q build
+          (cd drivers/python && python3 -m build --outdir ../../dist/package-dry-run)
+          echo "Dry-run artifacts written under dist/package-dry-run (not uploaded)."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}.tar.gz
+            ${{ matrix.artifact }}.tar.gz.sha256
+            dist/package-dry-run/**
+
+  sbom:
+    runs-on: ubuntu-latest
+    needs: binaries
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate SBOM (Syft)
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: httpgres-sbom.spdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: httpgres-sbom
+          path: httpgres-sbom.spdx.json
+
+  github-release:
+    # Draft releases only for version tags (or dispatch with an explicit tag).
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_github_release && inputs.tag != '') }}
+    runs-on: ubuntu-latest
+    needs: [binaries, sbom]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Assemble release files
+        run: |
+          mkdir -p release
+          find artifacts -type f \( -name '*.tar.gz' -o -name '*.sha256' -o -name '*.spdx.json' -o -name '*.tgz' -o -name '*.whl' \) -exec cp -v {} release/ \;
+          ls -la release
+      - name: Draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+          name: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+          draft: true
+          generate_release_notes: true
+          body: |
+            ## HTTPgres ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+
+            Draft release prepared by CI. **External publishing is disabled** until authorised:
+
+            - GHCR / Docker Hub image push: not performed by this workflow
+            - crates.io / npm / PyPI: dry-run packaging only (see artifacts)
+            - Container multi-arch builds: see `docker` workflow (`workflow_dispatch`)
+
+            See [docs/distribution.md](docs/distribution.md).
+          files: release/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

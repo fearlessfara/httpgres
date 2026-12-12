@@ -60,7 +60,9 @@ See `integrations/sqlalchemy/README.md` and `docs/orm-compatibility.md` for rela
 
 ## HTTP vs WebSocket
 
-This package uses Neon-compatible `POST /sql` only. Interactive sessions, savepoints, cursors server-side, LISTEN/NOTIFY, and COPY require the WebSocket transport / TCP bridge (draft PR #2).
+This package uses Neon-compatible `POST /sql` only. Interactive sessions, savepoints, server-side cursors, LISTEN/NOTIFY, and COPY require the WebSocket transport / TCP bridge — see [docs/websocket.md](../../docs/websocket.md).
+
+The package metadata is PyPI-ready but **not published** until authorised.
 
 ## License
 
