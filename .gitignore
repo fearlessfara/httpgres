@@ -7,6 +7,9 @@
 !.env.example
 node_modules/
 tests/neon-compat/node_modules/
+tests/app-emulation/node_modules/
+tests/app-emulation/python/.pytest_cache/
+tests/app-emulation/python/**/__pycache__/
 drivers/typescript/node_modules/
 drivers/typescript/dist/
 integrations/**/node_modules/
