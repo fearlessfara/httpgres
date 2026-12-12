@@ -5,6 +5,7 @@ members = [
     "crates/httpgres-pool",
     "crates/httpgres-bridge",
     "crates/httpgres",
+    "crates/client",
     "tests/integration",
 ]
 default-members = [
@@ -12,7 +13,9 @@ default-members = [
     "crates/httpgres-pool",
     "crates/httpgres-bridge",
     "crates/httpgres",
+    "crates/client",
 ]
+
 
 [workspace.package]
 version = "0.1.0"
