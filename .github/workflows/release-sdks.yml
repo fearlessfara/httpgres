@@ -4,7 +4,14 @@ on:
   pull_request:
     paths:
       - '.github/workflows/release-sdks.yml'
+      - '.github/workflows/docker.yml'
+      - 'Cargo.toml'
+      - 'crates/client/Cargo.toml'
       - 'drivers/python/**'
+      - 'drivers/typescript/**'
+      - 'integrations/drizzle/**'
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       target:
@@ -21,11 +28,57 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-sdks-${{ github.event_name == 'pull_request' && github.ref || inputs.target }}
+  group: release-sdks-${{ github.event_name == 'workflow_dispatch' && inputs.target || github.ref }}
 
 jobs:
+  prepare:
+    if: github.event_name != 'release' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.versions.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          python-version: '3.12'
+      - name: Check that the release tag points to main history
+        if: github.event_name == 'release'
+        run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+      - name: Check release versions
+        id: versions
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          rust = tomllib.loads(Path('Cargo.toml').read_text())['workspace']['package']['version']
+          manifests = {
+              'httpgres (Python)': tomllib.loads(Path('drivers/python/pyproject.toml').read_text())['project']['version'],
+              '@httpgres/client': json.loads(Path('drivers/typescript/package.json').read_text())['version'],
+              '@httpgres/drizzle': json.loads(Path('integrations/drizzle/package.json').read_text())['version'],
+          }
+          tag = os.environ['GITHUB_REF_NAME'] if os.environ['GITHUB_EVENT_NAME'] == 'release' else f'v{rust}'
+          if not re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', tag):
+              raise SystemExit(f'Expected a stable SemVer tag vMAJOR.MINOR.PATCH, got {tag!r}')
+          version = tag[1:]
+          mismatches = [f'{name}: {value}' for name, value in {'Rust workspace': rust, **manifests}.items() if value != version]
+          if mismatches:
+              raise SystemExit(f'Package versions must match {tag}: ' + ', '.join(mismatches))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print(f'version={version}', file=output)
+          PY
+
   build-python:
-    if: github.event_name == 'pull_request' || inputs.target == 'check-pypi' || inputs.target == 'pypi'
+    needs: prepare
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'check-pypi' || inputs.target == 'pypi'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,9 +99,56 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  build-npm:
+    needs: prepare
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build and pack both npm packages
+        run: |
+          npm ci --prefix drivers/typescript
+          npm run build --prefix drivers/typescript
+          npm ci --prefix integrations/drizzle
+          npm exec --prefix integrations/drizzle -- tsc -p integrations/drizzle/tsconfig.json
+          mkdir npm-packages
+          npm pack ./drivers/typescript --pack-destination npm-packages
+          npm pack ./integrations/drizzle --pack-destination npm-packages
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-packages
+          path: npm-packages/*.tgz
+          if-no-files-found: error
+
+  check-rust:
+    needs: prepare
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo publish --dry-run --locked --package httpgres-client
+
+  release-ready:
+    needs: [build-python, build-npm, check-rust]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'All SDKs passed their packaging checks.'
+
   publish-python:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.target == 'pypi'
-    needs: build-python
+    if: >-
+      !cancelled() && needs.build-python.result == 'success' &&
+      ((github.event_name == 'release' && needs.release-ready.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.target == 'pypi'))
+    needs: [build-python, release-ready]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -62,8 +162,39 @@ jobs:
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
 
+  publish-npm:
+    needs: [prepare, release-ready]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        tarball: [httpgres-client, httpgres-drizzle]
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      - run: npm install --global npm@11.20.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-packages
+          path: npm-packages/
+      - name: Publish to npm using Trusted Publishing
+        env:
+          TARBALL: ${{ matrix.tarball }}-${{ needs.prepare.outputs.version }}.tgz
+        run: npm publish "./npm-packages/$TARBALL" --access public
+
   publish-rust:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.target == 'crates-io-bootstrap' || inputs.target == 'crates-io')
+    needs: [prepare, release-ready]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      ((github.event_name == 'release' && needs.release-ready.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+        (inputs.target == 'crates-io-bootstrap' || inputs.target == 'crates-io')))
     runs-on: ubuntu-latest
     environment:
       name: crates-io
@@ -77,9 +208,10 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Verify the package before authenticating
+        if: github.event_name == 'workflow_dispatch'
         run: cargo publish --dry-run --locked --package httpgres-client
       - name: Authenticate with crates.io Trusted Publishing
-        if: inputs.target == 'crates-io'
+        if: github.event_name == 'release' || inputs.target == 'crates-io'
         id: crates-auth
         uses: rust-lang/crates-io-auth-action@v1
       - name: Publish httpgres-client to crates.io
@@ -91,3 +223,14 @@ jobs:
             exit 1
           fi
           cargo publish --locked --package httpgres-client
+
+  publish-container:
+    needs: [prepare, release-ready]
+    if: github.event_name == 'release'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      push: true
+      release_version: ${{ needs.prepare.outputs.version }}
