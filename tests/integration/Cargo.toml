@@ -24,3 +24,7 @@ path = "src/http_sql.rs"
 [[test]]
 name = "ws_bridge"
 path = "src/ws_bridge.rs"
+
+[[test]]
+name = "app_emulation"
+path = "src/app_emulation.rs"

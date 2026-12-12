@@ -180,9 +180,14 @@ cd ../.. && python -m pytest -q integrations/sqlalchemy
 
 # Neon driver smoke test (HTTP + WebSocket; requires gateway + Postgres)
 cd tests/neon-compat && npm install && npm run test:all
+
+# App-emulation (§18): migrate/seed/query, txns, CRUD, auth isolation
+cargo test -p httpgres-integration --test app_emulation -- --test-threads=1
+cd tests/app-emulation && npm install && npm test
+cd python && python -m pip install -e "../../../drivers/python[orm,dev]" && python -m pytest -q
 ```
 
-Integration tests expect Postgres on `127.0.0.1:5432` with users from `examples/docker-compose/init.sql` (or set `HTTPGRES_TEST_PG_HOST` / `HTTPGRES_TEST_PG_PORT`).
+Integration tests expect Postgres on `127.0.0.1:5432` with users from `examples/docker-compose/init.sql` (or set `HTTPGRES_TEST_PG_HOST` / `HTTPGRES_TEST_PG_PORT`). See also [tests/app-emulation/README.md](tests/app-emulation/README.md).
 
 > **Note:** This environment may not include Docker. Tests use a real Postgres instance (Compose service containers in GitHub Actions; local Postgres otherwise). Packages are **not** published to npm/crates.io/PyPI yet.
 
@@ -202,6 +207,7 @@ Integration tests expect Postgres on `127.0.0.1:5432` with users from `examples/
 - [Python client](drivers/python/README.md)
 - [Drizzle integration](integrations/drizzle/README.md)
 - [SQLAlchemy integration](integrations/sqlalchemy/README.md)
+- [App-emulation integration tests](tests/app-emulation/README.md)
 - [Known gaps](docs/milestone-1-gaps.md)
 
 ## Not yet delivered

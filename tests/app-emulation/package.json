@@ -1,0 +1,20 @@
+{
+  "name": "httpgres-app-emulation",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:client": "npm install --prefix ../../drivers/typescript && npm run build --prefix ../../drivers/typescript",
+    "build:drizzle": "npm run build:client && npm install --prefix ../../integrations/drizzle && npm run build --prefix ../../integrations/drizzle",
+    "test": "npm run build:drizzle && node --test node/*.test.mjs",
+    "test:neon": "node --test node/neon_http.test.mjs node/neon_ws.test.mjs",
+    "test:ts": "npm run build:client && node --test node/ts_client.test.mjs",
+    "test:drizzle": "npm run build:drizzle && node --test node/drizzle_migrate.test.mjs"
+  },
+  "dependencies": {
+    "@httpgres/client": "file:../../drivers/typescript",
+    "@httpgres/drizzle": "file:../../integrations/drizzle",
+    "@neondatabase/serverless": "^1.0.0",
+    "drizzle-orm": "^0.45.4",
+    "ws": "^8.18.0"
+  }
+}
