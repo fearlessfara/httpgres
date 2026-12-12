@@ -1,8 +1,7 @@
 name: release
 
-# Prepares reproducible release artifacts. Does NOT publish to crates.io, npm,
-# PyPI, Docker Hub, or GHCR unless an operator later enables an explicit step.
-# External publishing remains gated until authorised (spec §19).
+# Prepares reproducible artifacts for a draft GitHub Release.
+# Publishing a stable release triggers the release-sdks workflow.
 
 on:
   push:
@@ -125,11 +124,9 @@ jobs:
           body: |
             ## HTTPgres ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
 
-            Draft release prepared by CI. **External publishing is disabled** until authorised:
-
-            - GHCR / Docker Hub image push: not performed by this workflow
-            - crates.io / npm / PyPI: dry-run packaging only (see artifacts)
-            - Container multi-arch builds: see `docker` workflow (`workflow_dispatch`)
+            Review the draft artifacts before publishing. Publishing a stable release starts the
+            `release-sdks` workflow for PyPI, crates.io, npm, and the versioned GHCR image.
+            The release tag must match the Rust, Python, and npm package versions at that commit.
 
             See [docs/distribution.md](docs/distribution.md).
           files: release/*

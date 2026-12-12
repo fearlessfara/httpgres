@@ -134,7 +134,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo publish --dry-run --locked --package httpgres-client
+      - run: cargo package --locked --package httpgres-client
 
   release-ready:
     needs: [build-python, build-npm, check-rust]
