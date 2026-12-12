@@ -26,6 +26,9 @@ fn test_args(port: u16) -> Args {
         connect_timeout_ms: 5_000,
         max_request_bytes: 1_048_576,
         max_response_bytes: 1_048_576,
+        max_ws_sessions: 32,
+        ws_idle_timeout_ms: 60_000,
+        ws_max_message_bytes: 1_048_576,
         log_format: "text".into(),
     }
 }
