@@ -894,7 +894,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "httpgres"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -924,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "httpgres-benchmarks"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -943,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "httpgres-bridge"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -956,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "httpgres-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -971,7 +971,7 @@ dependencies = [
 
 [[package]]
 name = "httpgres-integration"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -987,7 +987,7 @@ dependencies = [
 
 [[package]]
 name = "httpgres-pool"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -1002,7 +1002,7 @@ dependencies = [
 
 [[package]]
 name = "httpgres-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
