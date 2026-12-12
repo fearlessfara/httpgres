@@ -52,6 +52,6 @@ See **[orm-compatibility.md](./orm-compatibility.md)** for the verified / partia
 | Kysely | **Partial** (untested Neon-HTTP-style path) | — |
 
 - **HTTP-friendly**: serverless ORMs / query builders that issue discrete statements or atomic batches (Drizzle via neon-http + `@httpgres/client`).
-- **Needs WebSocket or bridge**: interactive sessions (`db.transaction` callbacks, SQLAlchemy non-AUTOCOMMIT sessions, TypeORM, JDBC). Bridge lives on draft PR #2 (`cursor/httpgres-websocket-bridge-8580`); not merged here due to CI/`Cargo.lock` conflicts.
+- **Needs WebSocket or bridge**: interactive sessions (`db.transaction` callbacks, SQLAlchemy non-AUTOCOMMIT sessions, TypeORM, JDBC). Use `/v2` WS or `httpgres bridge` (on `main` since PR #2).
 
 Do not claim full ORM compatibility until integration tests pass against the appropriate transport.
