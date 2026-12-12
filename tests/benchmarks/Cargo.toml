@@ -1,0 +1,35 @@
+[package]
+name = "httpgres-benchmarks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Reproducible latency/QPS benchmarks for HTTPgres transports"
+
+[[bin]]
+name = "httpgres-bench"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+base64 = { workspace = true }
+clap = { workspace = true }
+futures-util = { workspace = true }
+httpgres-bridge = { workspace = true }
+httpgres-client = { path = "../../crates/client" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-postgres = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+criterion = { version = "0.5", features = ["html_reports"] }
+tokio = { workspace = true }
+
+[[bench]]
+name = "smoke"
+harness = false
