@@ -10,7 +10,8 @@ tests/neon-compat/node_modules/
 drivers/typescript/node_modules/
 drivers/typescript/dist/
 drivers/python/**/__pycache__/
-drivers/python/*.egg-info/
+drivers/python/**/*.egg-info/
+*.egg-info/
 drivers/python/.pytest_cache/
 *.log
 .DS_Store
