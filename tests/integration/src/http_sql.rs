@@ -27,29 +27,55 @@ fn test_args(port: u16) -> Args {
         statement_timeout_ms: 10_000,
         acquire_timeout_ms: 5_000,
         connect_timeout_ms: 5_000,
+        idle_timeout_secs: 30,
+        max_lifetime_secs: 900,
+        idle_cleanup_interval_secs: 15,
         max_request_bytes: 1_048_576,
         max_response_bytes: 1_048_576,
         max_ws_sessions: 32,
         ws_idle_timeout_ms: 60_000,
         ws_max_message_bytes: 1_048_576,
         log_format: "text".into(),
+        tls_cert: None,
+        tls_key: None,
+        trusted_local: true,
+        tls_terminated_externally: false,
+        trust_forwarded_headers: false,
+        auth_max_failures: 10,
+        auth_failure_window_secs: 60,
+        auth_lockout_secs: 60,
+        auth_tracker_max_keys: 10_000,
+        otel_endpoint: None,
     }
+}
+
+async fn spawn_server_with(args: Args) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().unwrap();
+    let state = Arc::new(AppState::from_args(&args));
+    httpgres::app::spawn_idle_cleanup(Arc::clone(&state));
+    let app: Router = httpgres::app::router(state);
+    let handle = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .ok();
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    (format!("http://{addr}"), handle)
 }
 
 async fn spawn_server() -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
-    let addr = listener.local_addr().unwrap();
-    let args = test_args(addr.port());
-    let state = Arc::new(AppState::from_args(&args));
-    let app: Router = httpgres::app::router(state);
-    let handle = tokio::spawn(async move {
-        axum::serve(listener, app).await.ok();
-    });
-    // tiny wait for accept loop
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    (format!("http://{addr}"), handle)
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    spawn_server_with(test_args(port)).await
 }
 
 fn conn(user: &str, pass: &str, db: &str) -> String {
@@ -361,6 +387,208 @@ async fn sqlstate_on_syntax_error() {
     assert_eq!(res.status(), 400);
     let body: serde_json::Value = res.json().await.unwrap();
     assert_eq!(body["code"], "42601");
+}
+
+#[tokio::test]
+async fn auth_lockout_after_repeated_failures() {
+    let _ = httpgres::metrics::install_prometheus();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut args = test_args(port);
+    args.auth_max_failures = 3;
+    args.auth_lockout_secs = 30;
+    let (base, _h) = spawn_server_with(args).await;
+    let client = reqwest::Client::new();
+
+    for _ in 0..3 {
+        let bad = client
+            .post(format!("{base}/sql"))
+            .header(
+                "Neon-Connection-String",
+                conn("httpgres_a", "definitely-wrong", "db_a"),
+            )
+            .header("Neon-Raw-Text-Output", "true")
+            .header("Neon-Array-Mode", "true")
+            .json(&json!({"query": "SELECT 1", "params": []}))
+            .send()
+            .await
+            .unwrap();
+        // First failures are auth errors; last may already be lockout depending on timing.
+        assert!(
+            bad.status() == 400 || bad.status() == 429,
+            "status={}",
+            bad.status()
+        );
+    }
+
+    let locked = client
+        .post(format!("{base}/sql"))
+        .header(
+            "Neon-Connection-String",
+            conn("httpgres_a", "still-wrong", "db_a"),
+        )
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({"query": "SELECT 1", "params": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(locked.status(), 429);
+    assert!(locked.headers().get("retry-after").is_some());
+}
+
+#[tokio::test]
+async fn parameter_binding_blocks_injection_into_literal() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let cstr = conn("httpgres_a", "password_a", "db_a");
+
+    let _ = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &cstr)
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({
+            "query": "CREATE TABLE IF NOT EXISTS inj (id int primary key, v text)",
+            "params": []
+        }))
+        .send()
+        .await
+        .unwrap();
+    let _ = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &cstr)
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({"query": "DELETE FROM inj", "params": []}))
+        .send()
+        .await
+        .unwrap();
+    let _ = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &cstr)
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({
+            "query": "INSERT INTO inj (id, v) VALUES ($1, $2)",
+            "params": [1, "safe"]
+        }))
+        .send()
+        .await
+        .unwrap();
+
+    // Classic injection payload must be treated as a bound text value, not SQL.
+    let res = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &cstr)
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({
+            "query": "SELECT v FROM inj WHERE v = $1",
+            "params": ["' OR '1'='1"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let body: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(body["rows"].as_array().unwrap().len(), 0);
+
+    let count = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &cstr)
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({"query": "SELECT count(*)::int AS c FROM inj", "params": []}))
+        .send()
+        .await
+        .unwrap();
+    let body: serde_json::Value = count.json().await.unwrap();
+    assert_eq!(body["rows"][0][0], "1");
+}
+
+#[tokio::test]
+async fn cross_user_cannot_read_other_users_table() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let a = conn("httpgres_a", "password_a", "db_a");
+
+    let setup = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &a)
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({
+            "query": "CREATE TABLE IF NOT EXISTS secret_a (id int primary key, v text)",
+            "params": []
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(setup.status(), 200);
+    let _ = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &a)
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({
+            "query": "INSERT INTO secret_a (id, v) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET v = EXCLUDED.v",
+            "params": [1, "top-secret"]
+        }))
+        .send()
+        .await
+        .unwrap();
+
+    // User B authenticated correctly but must not read A's table (Postgres enforces).
+    // Use db_a only if CONNECT is allowed to PUBLIC; expect permission denied on the relation.
+    let res = client
+        .post(format!("{base}/sql"))
+        .header(
+            "Neon-Connection-String",
+            conn("httpgres_b", "password_b", "db_a"),
+        )
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({"query": "SELECT v FROM secret_a", "params": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(
+        res.status(),
+        200,
+        "user b must not read user a's secret_a: {}",
+        res.text().await.unwrap_or_default()
+    );
+}
+
+#[tokio::test]
+async fn oversized_request_rejected() {
+    let _ = httpgres::metrics::install_prometheus();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut args = test_args(port);
+    args.max_request_bytes = 256;
+    let (base, _h) = spawn_server_with(args).await;
+    let client = reqwest::Client::new();
+    let big = "x".repeat(512);
+    let res = client
+        .post(format!("{base}/sql"))
+        .header(
+            "Neon-Connection-String",
+            conn("httpgres_a", "password_a", "db_a"),
+        )
+        .header("content-type", "application/json")
+        .body(format!(
+            r#"{{"query":"SELECT $1::text","params":["{big}"]}}"#
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 413);
 }
 
 #[allow(dead_code)]

@@ -7,12 +7,15 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::Router;
-use httpgres_pool::{ExecuteError, QueryExecutor};
+use httpgres_pool::{ExecuteError, PoolError, QueryExecutor};
 use httpgres_protocol::{
     parse_basic_auth, parse_connection_string, BatchOptions, CredentialIdentity, IsolationLevel,
     NativeQueryRequest, NeonQuery, ParsedCredentials,
 };
+use tracing::{info_span, Instrument};
 
+use crate::auth_limit::AuthCheck;
+use crate::client_addr::ClientAddr;
 use crate::state::AppState;
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -21,9 +24,27 @@ pub fn router() -> Router<Arc<AppState>> {
 
 async fn handle_query(
     State(state): State<Arc<AppState>>,
+    client: ClientAddr,
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    let span = info_span!(
+        "httpgres.v1_query",
+        otel.kind = "server",
+        http.route = "/v1/query",
+        client.ip = %client.ip,
+    );
+    handle_query_inner(state, client, headers, body)
+        .instrument(span)
+        .await
+}
+
+async fn handle_query_inner(
+    state: Arc<AppState>,
+    client: ClientAddr,
+    headers: HeaderMap,
+    body: Bytes,
+) -> axum::response::Response {
     let started = Instant::now();
     metrics::counter!("httpgres_requests_total", "endpoint" => "v1_query").increment(1);
 
@@ -45,6 +66,13 @@ async fn handle_query(
                 .into_response();
         }
     };
+
+    match state.auth_limiter.check(&client.ip, &creds.username) {
+        AuthCheck::Allow => {}
+        AuthCheck::Locked { retry_after_secs } => {
+            return locked_response(retry_after_secs);
+        }
+    }
 
     let req: NativeQueryRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
@@ -75,9 +103,24 @@ async fn handle_query(
         None => None,
     };
 
-    let mut client = match state.pools.acquire(&creds).await {
-        Ok(c) => c,
-        Err(e) => return neon_like(ExecuteError::from(e)),
+    let mut pg = match state.pools.acquire(&creds).await {
+        Ok(c) => {
+            state
+                .auth_limiter
+                .record_success(&client.ip, &creds.username);
+            c
+        }
+        Err(e) => {
+            if matches!(e, PoolError::AuthFailed) {
+                let check = state
+                    .auth_limiter
+                    .record_failure(&client.ip, &creds.username);
+                if let AuthCheck::Locked { retry_after_secs } = check {
+                    return locked_response(retry_after_secs);
+                }
+            }
+            return neon_like(ExecuteError::from(e));
+        }
     };
 
     let result = if let Some(queries) = &req.queries {
@@ -95,7 +138,7 @@ async fn handle_query(
             deferrable: req.deferrable,
         };
         QueryExecutor::execute_batch(
-            &mut client,
+            &mut pg,
             &neon_queries,
             &options,
             false,
@@ -117,7 +160,7 @@ async fn handle_query(
         })
     } else if let Some(query) = &req.query {
         QueryExecutor::execute_one(
-            &mut client,
+            &mut pg,
             query,
             &req.pg_params(),
             false,
@@ -148,6 +191,24 @@ async fn handle_query(
         Ok(value) => (StatusCode::OK, axum::Json(value)).into_response(),
         Err(err) => neon_like(err),
     }
+}
+
+fn locked_response(retry_after_secs: u64) -> axum::response::Response {
+    metrics::counter!("httpgres_auth_rejected_total", "reason" => "lockout").increment(1);
+    let mut response = (
+        StatusCode::TOO_MANY_REQUESTS,
+        axum::Json(serde_json::json!({
+            "message": "too many authentication failures; try again later",
+            "code": "28000"
+        })),
+    )
+        .into_response();
+    if let Ok(value) = axum::http::HeaderValue::from_str(&retry_after_secs.to_string()) {
+        response
+            .headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, value);
+    }
+    response
 }
 
 fn object_rows(r: &httpgres_protocol::NeonQueryResult) -> serde_json::Value {

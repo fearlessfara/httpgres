@@ -1,4 +1,19 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
 use clap::{Parser, Subcommand};
+
+/// How TLS is satisfied for this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsMode {
+    /// In-process rustls with PEM cert/key.
+    InProcess,
+    /// Plain HTTP; TLS terminated by a trusted reverse proxy / tunnel.
+    ExternallyTerminated,
+    /// Plain HTTP allowed only for trusted local / loopback deployments.
+    TrustedLocal,
+}
 
 #[derive(Debug, Clone, Parser)]
 #[command(
@@ -25,7 +40,7 @@ pub enum Command {
 
 #[derive(Debug, Clone, Parser)]
 pub struct ServeArgs {
-    /// Address to listen on (HTTP/WS; terminate TLS at a reverse proxy in production).
+    /// Address to listen on.
     #[arg(long, env = "HTTPGRES_LISTEN_ADDR", default_value = "0.0.0.0:8080")]
     pub listen_addr: String,
 
@@ -55,10 +70,28 @@ pub struct ServeArgs {
     #[arg(long, env = "HTTPGRES_CONNECT_TIMEOUT_MS", default_value_t = 5_000)]
     pub connect_timeout_ms: u64,
 
-    #[arg(long, env = "HTTPGRES_MAX_REQUEST_BYTES", default_value_t = 10 * 1024 * 1024)]
+    /// Idle pooled connection timeout (seconds).
+    #[arg(long, env = "HTTPGRES_IDLE_TIMEOUT_SECS", default_value_t = 30)]
+    pub idle_timeout_secs: u64,
+
+    /// Max pooled connection lifetime (seconds).
+    #[arg(long, env = "HTTPGRES_MAX_LIFETIME_SECS", default_value_t = 15 * 60)]
+    pub max_lifetime_secs: u64,
+
+    /// Background idle-pool cleanup interval (seconds).
+    #[arg(
+        long,
+        env = "HTTPGRES_IDLE_CLEANUP_INTERVAL_SECS",
+        default_value_t = 15
+    )]
+    pub idle_cleanup_interval_secs: u64,
+
+    /// Request body limit (default 1 MiB).
+    #[arg(long, env = "HTTPGRES_MAX_REQUEST_BYTES", default_value_t = 1024 * 1024)]
     pub max_request_bytes: usize,
 
-    #[arg(long, env = "HTTPGRES_MAX_RESPONSE_BYTES", default_value_t = 10 * 1024 * 1024)]
+    /// Response size limit (default 4 MiB).
+    #[arg(long, env = "HTTPGRES_MAX_RESPONSE_BYTES", default_value_t = 4 * 1024 * 1024)]
     pub max_response_bytes: usize,
 
     /// Maximum concurrent WebSocket sessions.
@@ -76,6 +109,54 @@ pub struct ServeArgs {
     /// Log format: `text` or `json`.
     #[arg(long, env = "HTTPGRES_LOG_FORMAT", default_value = "text")]
     pub log_format: String,
+
+    /// PEM certificate chain for optional in-process TLS.
+    #[arg(long, env = "HTTPGRES_TLS_CERT")]
+    pub tls_cert: Option<PathBuf>,
+
+    /// PEM private key for optional in-process TLS.
+    #[arg(long, env = "HTTPGRES_TLS_KEY")]
+    pub tls_key: Option<PathBuf>,
+
+    /// Explicitly allow plain HTTP on non-loopback (local/dev only).
+    #[arg(long, env = "HTTPGRES_TRUSTED_LOCAL", default_value_t = false)]
+    pub trusted_local: bool,
+
+    /// Plain HTTP is intentional because TLS is terminated by a reverse proxy / Cloudflare Tunnel.
+    #[arg(
+        long,
+        env = "HTTPGRES_TLS_TERMINATED_EXTERNALLY",
+        default_value_t = false
+    )]
+    pub tls_terminated_externally: bool,
+
+    /// Trust `X-Forwarded-For` / `X-Real-IP` for auth rate-limit keys (only behind a trusted proxy).
+    #[arg(
+        long,
+        env = "HTTPGRES_TRUST_FORWARDED_HEADERS",
+        default_value_t = false
+    )]
+    pub trust_forwarded_headers: bool,
+
+    /// Max failed auth attempts per key within the window before lockout.
+    #[arg(long, env = "HTTPGRES_AUTH_MAX_FAILURES", default_value_t = 10)]
+    pub auth_max_failures: u32,
+
+    /// Auth failure sliding window (seconds).
+    #[arg(long, env = "HTTPGRES_AUTH_FAILURE_WINDOW_SECS", default_value_t = 60)]
+    pub auth_failure_window_secs: u64,
+
+    /// Lockout duration after exceeding auth failure threshold (seconds).
+    #[arg(long, env = "HTTPGRES_AUTH_LOCKOUT_SECS", default_value_t = 60)]
+    pub auth_lockout_secs: u64,
+
+    /// Bound on tracked auth-abuse keys (DoS protection for the limiter itself).
+    #[arg(long, env = "HTTPGRES_AUTH_TRACKER_MAX_KEYS", default_value_t = 10_000)]
+    pub auth_tracker_max_keys: usize,
+
+    /// Optional OTLP HTTP endpoint for OpenTelemetry traces (e.g. http://127.0.0.1:4318).
+    #[arg(long, env = "HTTPGRES_OTEL_ENDPOINT")]
+    pub otel_endpoint: Option<String>,
 }
 
 /// Back-compat alias used by library / tests.
@@ -111,4 +192,133 @@ pub struct BridgeArgs {
     /// Log format: `text` or `json`.
     #[arg(long, env = "HTTPGRES_LOG_FORMAT", default_value = "text")]
     pub log_format: String,
+}
+
+impl ServeArgs {
+    pub fn listen_socket(&self) -> Result<SocketAddr, String> {
+        self.listen_addr
+            .parse()
+            .map_err(|e| format!("invalid listen address {}: {e}", self.listen_addr))
+    }
+
+    pub fn is_loopback_listen(&self) -> bool {
+        self.listen_socket()
+            .map(|a| a.ip().is_loopback())
+            .unwrap_or(false)
+    }
+
+    /// Resolve TLS mode or return a startup error when plain HTTP is not allowed.
+    pub fn resolve_tls_mode(&self) -> Result<TlsMode, String> {
+        let has_cert = self.tls_cert.is_some();
+        let has_key = self.tls_key.is_some();
+        if has_cert != has_key {
+            return Err(
+                "both --tls-cert/--tls-key (HTTPGRES_TLS_CERT/HTTPGRES_TLS_KEY) are required together"
+                    .into(),
+            );
+        }
+        if has_cert {
+            return Ok(TlsMode::InProcess);
+        }
+        if self.tls_terminated_externally {
+            return Ok(TlsMode::ExternallyTerminated);
+        }
+        if self.trusted_local || self.is_loopback_listen() {
+            return Ok(TlsMode::TrustedLocal);
+        }
+        Err(
+            "refusing to listen with plain HTTP on a non-loopback address without TLS. \
+             Provide HTTPGRES_TLS_CERT + HTTPGRES_TLS_KEY, set HTTPGRES_TLS_TERMINATED_EXTERNALLY=true \
+             behind a trusted reverse proxy / Cloudflare Tunnel, or set HTTPGRES_TRUSTED_LOCAL=true \
+             for an explicitly trusted local deployment. See docs/tls.md and docs/threat-model.md."
+                .into(),
+        )
+    }
+
+    pub fn pool_idle_timeout(&self) -> Duration {
+        Duration::from_secs(self.idle_timeout_secs)
+    }
+
+    pub fn pool_max_lifetime(&self) -> Duration {
+        Duration::from_secs(self.max_lifetime_secs)
+    }
+
+    pub fn auth_failure_window(&self) -> Duration {
+        Duration::from_secs(self.auth_failure_window_secs)
+    }
+
+    pub fn auth_lockout(&self) -> Duration {
+        Duration::from_secs(self.auth_lockout_secs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base() -> ServeArgs {
+        ServeArgs {
+            listen_addr: "0.0.0.0:8080".into(),
+            upstream_host: "127.0.0.1".into(),
+            upstream_port: 5432,
+            max_connections: 100,
+            max_connections_per_pool: 8,
+            max_pools: 64,
+            statement_timeout_ms: 30_000,
+            acquire_timeout_ms: 5_000,
+            connect_timeout_ms: 5_000,
+            idle_timeout_secs: 30,
+            max_lifetime_secs: 900,
+            idle_cleanup_interval_secs: 15,
+            max_request_bytes: 1024 * 1024,
+            max_response_bytes: 4 * 1024 * 1024,
+            max_ws_sessions: 128,
+            ws_idle_timeout_ms: 300_000,
+            ws_max_message_bytes: 16 * 1024 * 1024,
+            log_format: "text".into(),
+            tls_cert: None,
+            tls_key: None,
+            trusted_local: false,
+            tls_terminated_externally: false,
+            trust_forwarded_headers: false,
+            auth_max_failures: 10,
+            auth_failure_window_secs: 60,
+            auth_lockout_secs: 60,
+            auth_tracker_max_keys: 10_000,
+            otel_endpoint: None,
+        }
+    }
+
+    #[test]
+    fn refuses_plain_http_on_public_bind() {
+        let args = base();
+        let err = args.resolve_tls_mode().unwrap_err();
+        assert!(err.contains("refusing"), "{err}");
+    }
+
+    #[test]
+    fn loopback_is_trusted_local() {
+        let mut args = base();
+        args.listen_addr = "127.0.0.1:8080".into();
+        assert_eq!(args.resolve_tls_mode().unwrap(), TlsMode::TrustedLocal);
+    }
+
+    #[test]
+    fn external_termination_ok() {
+        let mut args = base();
+        args.tls_terminated_externally = true;
+        assert_eq!(
+            args.resolve_tls_mode().unwrap(),
+            TlsMode::ExternallyTerminated
+        );
+    }
+
+    #[test]
+    fn in_process_requires_both_paths() {
+        let mut args = base();
+        args.tls_cert = Some(PathBuf::from("cert.pem"));
+        assert!(args.resolve_tls_mode().is_err());
+        args.tls_key = Some(PathBuf::from("key.pem"));
+        assert_eq!(args.resolve_tls_mode().unwrap(), TlsMode::InProcess);
+    }
 }

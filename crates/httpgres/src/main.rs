@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::Parser;
-use httpgres::config::{BridgeArgs, Cli, Command, ServeArgs};
-use httpgres::{app, metrics, state::AppState};
-use tracing_subscriber::EnvFilter;
+use httpgres::config::{BridgeArgs, Cli, Command, ServeArgs, TlsMode};
+use httpgres::{app, metrics, otel, state::AppState};
+use tracing::info;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -19,36 +19,76 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
-    init_tracing(&args.log_format)?;
+    let _tracing_guard = otel::init(&args.log_format, args.otel_endpoint.as_deref())?;
     metrics::install_prometheus()?;
 
+    let tls_mode = args.resolve_tls_mode().map_err(|e| anyhow::anyhow!(e))?;
+    let addr = args.listen_socket().map_err(|e| anyhow::anyhow!(e))?;
     let state = Arc::new(AppState::from_args(&args));
-    let app = app::router(state);
+    app::spawn_idle_cleanup(Arc::clone(&state));
+    let router = app::router(Arc::clone(&state));
 
-    let addr: SocketAddr = args
-        .listen_addr
-        .parse()
-        .with_context(|| format!("invalid listen address {}", args.listen_addr))?;
-
-    tracing::info!(
+    info!(
         %addr,
+        ?tls_mode,
         upstream = %format!("{}:{}", args.upstream_host, args.upstream_port),
+        max_request_bytes = args.max_request_bytes,
+        max_response_bytes = args.max_response_bytes,
+        max_ws_sessions = args.max_ws_sessions,
         "HTTPgres listening (HTTP + WebSocket)"
     );
 
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("bind {addr}"))?;
+    let handle = axum_server::Handle::new();
+    {
+        let handle = handle.clone();
+        tokio::spawn(async move {
+            shutdown_signal().await;
+            info!("shutdown signal received");
+            handle.graceful_shutdown(Some(Duration::from_secs(5)));
+        });
+    }
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    let make_svc = router.into_make_service_with_connect_info::<SocketAddr>();
+
+    match tls_mode {
+        TlsMode::InProcess => {
+            let cert = args.tls_cert.as_ref().expect("tls cert checked");
+            let key = args.tls_key.as_ref().expect("tls key checked");
+            let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
+                .await
+                .with_context(|| {
+                    format!(
+                        "load TLS cert {:?} / key {:?}",
+                        cert.display(),
+                        key.display()
+                    )
+                })?;
+            info!("in-process TLS enabled (rustls)");
+            axum_server::bind_rustls(addr, config)
+                .handle(handle)
+                .serve(make_svc)
+                .await
+                .context("serve HTTPS")?;
+        }
+        TlsMode::ExternallyTerminated | TlsMode::TrustedLocal => {
+            if tls_mode == TlsMode::ExternallyTerminated {
+                info!("plain HTTP; TLS expected at reverse proxy / tunnel boundary");
+            } else {
+                info!("trusted local mode: plain HTTP permitted");
+            }
+            axum_server::bind(addr)
+                .handle(handle)
+                .serve(make_svc)
+                .await
+                .context("serve HTTP")?;
+        }
+    }
 
     Ok(())
 }
 
 async fn run_bridge(args: BridgeArgs) -> anyhow::Result<()> {
-    init_tracing(&args.log_format)?;
+    let _tracing_guard = otel::init(&args.log_format, None)?;
 
     let listen: SocketAddr = args
         .listen
@@ -74,25 +114,6 @@ async fn run_bridge(args: BridgeArgs) -> anyhow::Result<()> {
     httpgres_bridge::run_bridge(config).await
 }
 
-fn init_tracing(format: &str) -> anyhow::Result<()> {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    match format {
-        "json" => {
-            tracing_subscriber::fmt()
-                .with_env_filter(filter)
-                .json()
-                .flatten_event(true)
-                .init();
-        }
-        _ => {
-            tracing_subscriber::fmt().with_env_filter(filter).init();
-        }
-    }
-    Ok(())
-}
-
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
-    tracing::info!("shutdown signal received");
-    tokio::time::sleep(Duration::from_millis(100)).await;
 }

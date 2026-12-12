@@ -2,7 +2,7 @@
 
 **Any PostgreSQL. Any runtime. One HTTPS endpoint.**
 
-HTTPgres is a Rust PostgreSQL gateway that exposes SQL over HTTP and native PostgreSQL wire protocol over WebSockets for serverless and edge runtimes. It includes Neon HTTP/WS compatibility, identity-isolated pooling, atomic batch transactions, official HTTP drivers, and an optional local TCP→WebSocket bridge for unmodified clients.
+HTTPgres is a Rust PostgreSQL gateway that exposes SQL over HTTP and native PostgreSQL wire protocol over WebSockets for serverless and edge runtimes. It includes Neon HTTP/WS compatibility, identity-isolated pooling, atomic batch transactions, official HTTP drivers, an optional local TCP→WebSocket bridge, and production security hardening (TLS policy, auth abuse controls, observability hooks).
 
 ## Quick start
 
@@ -100,7 +100,7 @@ docker compose up --build
 # demo users: httpgres_a / password_a → db_a (see examples/docker-compose/init.sql)
 ```
 
-Place TLS termination (Caddy, Traefik, nginx, Cloudflare Tunnel) in front for production. The process listens on plain HTTP/WS in this milestone.
+Compose sets `HTTPGRES_TLS_TERMINATED_EXTERNALLY=true`. Prefer placing TLS termination (Caddy, Traefik, nginx, Cloudflare Tunnel) in front for production — see [docs/tls.md](docs/tls.md).
 
 ## Features
 
@@ -116,6 +116,9 @@ Place TLS termination (Caddy, Traefik, nginx, Cloudflare Tunnel) in front for pr
 - SQLSTATE error propagation
 - Timeouts, request/response size limits, WS session limits + idle cleanup
 - `GET /health`, `/ready`, `/metrics`
+- TLS enforcement + optional in-process rustls; proxy/Tunnel termination documented
+- Auth rate limiting / brute-force lockout (never logs secrets)
+- Optional OpenTelemetry OTLP hooks (Prometheus `/metrics` retained)
 - Apache-2.0 license
 
 ## Configuration
@@ -144,6 +147,7 @@ Bridge-specific: `HTTPGRES_BRIDGE_LISTEN`, `HTTPGRES_BRIDGE_ENDPOINT`, `HTTPGRES
 
 ```bash
 cargo test -p httpgres-protocol
+cargo test -p httpgres --lib
 cargo test -p httpgres-bridge --lib
 cargo test -p httpgres-client -- --test-threads=1
 cargo test -p httpgres-integration -- --test-threads=1
@@ -176,6 +180,8 @@ Integration tests expect Postgres on `127.0.0.1:5432` with users from `examples/
 - [HTTP vs WebSocket compatibility](docs/http-vs-websocket.md)
 - [WebSocket wire transport + bridge](docs/websocket.md)
 - [ORM compatibility matrix](docs/orm-compatibility.md)
+- [TLS deployment](docs/tls.md)
+- [Threat model](docs/threat-model.md)
 - [ADR 0001 — Rust stack](docs/adr/0001-rust-stack.md)
 - [ADR 0002 — Neon HTTP compatibility](docs/adr/0002-neon-http-compatibility.md)
 - [ADR 0003 — Identity-isolated pooling](docs/adr/0003-identity-isolated-pooling.md)
@@ -188,7 +194,7 @@ Integration tests expect Postgres on `127.0.0.1:5432` with users from `examples/
 
 ## Not yet delivered
 
-Prisma/Kysely verified suites, interactive ORM sessions beyond HTTP batches, in-process TLS, multi-arch release publishing, and full security hardening remain planned. See [ORM compatibility](docs/orm-compatibility.md) and [milestone gaps](docs/milestone-1-gaps.md). **Do not publish packages until authorised.**
+Prisma/Kysely verified suites, interactive ORM sessions beyond HTTP batches, mutual TLS / gateway bearer tokens, and multi-arch release publishing remain planned. See [ORM compatibility](docs/orm-compatibility.md) and [milestone gaps](docs/milestone-1-gaps.md). **Do not publish packages until authorised.**
 
 ## License
 

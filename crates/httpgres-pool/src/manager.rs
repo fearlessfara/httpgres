@@ -327,6 +327,28 @@ impl PoolManager {
         }
         (pool_count, idle)
     }
+
+    /// Drop idle connections past idle timeout or max lifetime.
+    /// Returns the number of connections removed.
+    pub async fn cleanup_idle(&self) -> usize {
+        let pools = self.inner.pools.lock().await;
+        let now = Instant::now();
+        let mut removed = 0usize;
+        for pool in pools.values() {
+            let mut idle = pool.idle.lock().await;
+            let before = idle.len();
+            idle.retain(|conn| {
+                let expired = now.duration_since(conn.created_at) > self.inner.config.max_lifetime
+                    || now.duration_since(conn.last_used) > self.inner.config.idle_timeout
+                    || conn.client.is_closed();
+                !expired
+            });
+            removed += before.saturating_sub(idle.len());
+            metrics::gauge!("httpgres_idle_connections", "pool_id" => pool.pool_id.to_string())
+                .set(idle.len() as f64);
+        }
+        removed
+    }
 }
 
 impl PoolManagerInner {
