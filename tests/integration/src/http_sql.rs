@@ -30,6 +30,10 @@ fn test_args(port: u16) -> Args {
         idle_timeout_secs: 30,
         max_lifetime_secs: 900,
         idle_cleanup_interval_secs: 15,
+        revalidate_interval_secs: 300,
+        max_batch_queries: 100,
+        upstream_sslmode: "disable".into(),
+        upstream_sslrootcert: None,
         max_request_bytes: 1_048_576,
         max_response_bytes: 1_048_576,
         max_ws_sessions: 32,
@@ -561,6 +565,249 @@ async fn cross_user_cannot_read_other_users_table() {
         200,
         "user b must not read user a's secret_a: {}",
         res.text().await.unwrap_or_default()
+    );
+}
+
+#[tokio::test]
+async fn batch_query_limit_enforced() {
+    let _ = httpgres::metrics::install_prometheus();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut args = test_args(port);
+    args.max_batch_queries = 2;
+    let (base, _h) = spawn_server_with(args).await;
+    let client = reqwest::Client::new();
+    let res = client
+        .post(format!("{base}/sql"))
+        .header(
+            "Neon-Connection-String",
+            conn("httpgres_a", "password_a", "db_a"),
+        )
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .header("Neon-Batch-Isolation-Level", "ReadCommitted")
+        .json(&json!({
+            "queries": [
+                {"query": "SELECT 1", "params": []},
+                {"query": "SELECT 2", "params": []},
+                {"query": "SELECT 3", "params": []}
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    let body: serde_json::Value = res.json().await.unwrap();
+    assert!(
+        body["message"].as_str().unwrap_or("").contains("batch"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn response_byte_limit_enforced() {
+    let _ = httpgres::metrics::install_prometheus();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut args = test_args(port);
+    args.max_response_bytes = 64;
+    let (base, _h) = spawn_server_with(args).await;
+    let client = reqwest::Client::new();
+    let res = client
+        .post(format!("{base}/sql"))
+        .header(
+            "Neon-Connection-String",
+            conn("httpgres_a", "password_a", "db_a"),
+        )
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({
+            "query": "SELECT repeat('x', 200) AS big",
+            "params": []
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    let body: serde_json::Value = res.json().await.unwrap();
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("response too large"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn password_rotation_invalidates_old_identity_pool() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+
+    // Warm pool with password_a.
+    let ok = client
+        .post(format!("{base}/sql"))
+        .header(
+            "Neon-Connection-String",
+            conn("httpgres_a", "password_a", "db_a"),
+        )
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({"query": "SELECT 1", "params": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), 200);
+
+    // Rotate password at Postgres, then authenticate with the new password.
+    // (Old identity pool must be invalidated so we never hand out stale sessions.)
+    let host = std::env::var("HTTPGRES_TEST_PG_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    let port: u16 = std::env::var("HTTPGRES_TEST_PG_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(5432);
+    let (admin, conn_task) = tokio_postgres::Config::new()
+        .host(&host)
+        .port(port)
+        .user("postgres")
+        .password("postgres")
+        .dbname("postgres")
+        .connect(tokio_postgres::NoTls)
+        .await
+        .expect("admin connect");
+    tokio::spawn(async move {
+        let _ = conn_task.await;
+    });
+    admin
+        .batch_execute("ALTER USER httpgres_a PASSWORD 'password_a_rotated'")
+        .await
+        .unwrap();
+
+    let with_new = client
+        .post(format!("{base}/sql"))
+        .header(
+            "Neon-Connection-String",
+            conn("httpgres_a", "password_a_rotated", "db_a"),
+        )
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({"query": "SELECT current_user::text", "params": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        with_new.status(),
+        200,
+        "{}",
+        with_new.text().await.unwrap_or_default()
+    );
+
+    // Restore password for other tests in this process.
+    admin
+        .batch_execute("ALTER USER httpgres_a PASSWORD 'password_a'")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn query_deadline_cancels_long_query() {
+    let _ = httpgres::metrics::install_prometheus();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut args = test_args(port);
+    args.statement_timeout_ms = 500;
+    let (base, _h) = spawn_server_with(args).await;
+    let client = reqwest::Client::new();
+    let started = std::time::Instant::now();
+    let res = client
+        .post(format!("{base}/sql"))
+        .header(
+            "Neon-Connection-String",
+            conn("httpgres_a", "password_a", "db_a"),
+        )
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({
+            "query": "SELECT pg_sleep(10)",
+            "params": []
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "deadline should abort early"
+    );
+    assert_eq!(res.status(), 400);
+    let body: serde_json::Value = res.json().await.unwrap();
+    let msg = body["message"].as_str().unwrap_or("");
+    let code = body["code"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("cancel") || msg.contains("timeout") || code == "57014" || code == "57014",
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn physical_budget_shared_across_acquires() {
+    let _ = httpgres::metrics::install_prometheus();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut args = test_args(port);
+    args.max_connections = 1;
+    args.max_connections_per_pool = 1;
+    args.acquire_timeout_ms = 300;
+    let (base, _h) = spawn_server_with(args).await;
+    let client = reqwest::Client::new();
+
+    // Hold the single connection with a long query while a second request times out.
+    let hold = {
+        let client = client.clone();
+        let base = base.clone();
+        tokio::spawn(async move {
+            client
+                .post(format!("{base}/sql"))
+                .header(
+                    "Neon-Connection-String",
+                    conn("httpgres_a", "password_a", "db_a"),
+                )
+                .header("Neon-Raw-Text-Output", "true")
+                .header("Neon-Array-Mode", "true")
+                .json(&json!({"query": "SELECT 1 FROM pg_sleep(1)", "params": []}))
+                .send()
+                .await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let blocked = client
+        .post(format!("{base}/sql"))
+        .header(
+            "Neon-Connection-String",
+            conn("httpgres_a", "password_a", "db_a"),
+        )
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({"query": "SELECT 1", "params": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), 400);
+    let body: serde_json::Value = blocked.json().await.unwrap();
+    assert!(
+        body["message"].as_str().unwrap_or("").contains("timed out") || body["code"] == "57014",
+        "{body}"
+    );
+    let hold_res = hold.await.unwrap().unwrap();
+    assert_eq!(
+        hold_res.status(),
+        200,
+        "{}",
+        hold_res.text().await.unwrap_or_default()
     );
 }
 

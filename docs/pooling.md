@@ -12,17 +12,21 @@ Details: [ADR 0003](adr/0003-identity-isolated-pooling.md).
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `HTTPGRES_MAX_CONNECTIONS` | `100` | Global upstream connection cap |
+| `HTTPGRES_MAX_CONNECTIONS` | `100` | Unified physical upstream budget (HTTP idle/active + WebSocket pins) |
 | `HTTPGRES_MAX_CONNECTIONS_PER_POOL` | `8` | Per-identity pool size |
 | `HTTPGRES_MAX_POOLS` | `64` | Max distinct identity pools |
 | `HTTPGRES_ACQUIRE_TIMEOUT_MS` | `5000` | Wait for a free pooled connection |
 | `HTTPGRES_CONNECT_TIMEOUT_MS` | `5000` | New upstream connect timeout |
 | `HTTPGRES_IDLE_TIMEOUT_SECS` | `30` | Drop idle pooled connections |
 | `HTTPGRES_MAX_LIFETIME_SECS` | `900` | Max lifetime before recycle |
-| `HTTPGRES_IDLE_CLEANUP_INTERVAL_SECS` | `15` | Background cleanup tick |
-| `HTTPGRES_STATEMENT_TIMEOUT_MS` | `30000` | Statement timeout applied on checkout |
+| `HTTPGRES_IDLE_CLEANUP_INTERVAL_SECS` | `15` | Background cleanup + empty-pool eviction |
+| `HTTPGRES_REVALIDATE_INTERVAL_SECS` | `300` | Credential revalidation interval (revocation) |
+| `HTTPGRES_MAX_BATCH_QUERIES` | `100` | Max statements per HTTP batch |
+| `HTTPGRES_STATEMENT_TIMEOUT_MS` | `30000` | Session + gateway-enforced query deadline |
+| `HTTPGRES_UPSTREAM_SSLMODE` | `disable` | `disable` / `require` / `verify-ca` / `verify-full` |
+| `HTTPGRES_UPSTREAM_SSLROOTCERT` | — | PEM CA bundle for verify-ca / verify-full |
 
-Size pools so `replicas × HTTPGRES_MAX_CONNECTIONS` stays under Postgres `max_connections`, leaving headroom for admin sessions and WebSocket pins (`HTTPGRES_MAX_WS_SESSIONS`).
+`HTTPGRES_MAX_CONNECTIONS` is a **physical** cap: idle pooled connections keep their budget permits for their full lifetime, and WebSocket sessions consume the same budget after StartupMessage (auth intent) is received.
 
 ## Request behaviour
 

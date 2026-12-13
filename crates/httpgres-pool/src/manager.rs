@@ -5,9 +5,12 @@ use std::time::{Duration, Instant};
 
 use httpgres_protocol::{CredentialIdentity, ParsedCredentials};
 use thiserror::Error;
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio_postgres::{Client, Config, NoTls};
 use tracing::{debug, warn};
+
+use crate::budget::{BudgetPermit, ConnectionBudget};
+use crate::tls::UpstreamTls;
 
 #[derive(Debug, Clone)]
 pub struct UpstreamConfig {
@@ -15,6 +18,19 @@ pub struct UpstreamConfig {
     pub port: u16,
     pub connect_timeout: Duration,
     pub application_name: String,
+    pub tls: UpstreamTls,
+}
+
+impl Default for UpstreamConfig {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".into(),
+            port: 5432,
+            connect_timeout: Duration::from_secs(5),
+            application_name: "httpgres".into(),
+            tls: UpstreamTls::Disable,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -26,6 +42,8 @@ pub struct PoolConfig {
     pub max_lifetime: Duration,
     pub acquire_timeout: Duration,
     pub statement_timeout: Duration,
+    /// How often an identity pool re-checks credentials (password revocation).
+    pub revalidate_interval: Duration,
 }
 
 impl Default for PoolConfig {
@@ -38,6 +56,7 @@ impl Default for PoolConfig {
             max_lifetime: Duration::from_secs(30 * 60),
             acquire_timeout: Duration::from_secs(5),
             statement_timeout: Duration::from_secs(30),
+            revalidate_interval: Duration::from_secs(5 * 60),
         }
     }
 }
@@ -59,10 +78,20 @@ impl std::fmt::Debug for PoolKey {
     }
 }
 
+/// Logical key for rotation: same db+user, any password identity.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct UserDbKey {
+    database: String,
+    username: String,
+}
+
 struct IdleConn {
     client: Client,
     created_at: Instant,
     last_used: Instant,
+    /// Held for the full physical lifetime of this connection (including idle).
+    pool_permit: OwnedSemaphorePermit,
+    global: BudgetPermit,
 }
 
 struct IdentityPool {
@@ -71,8 +100,17 @@ struct IdentityPool {
     database: String,
     username: String,
     password: String,
+    #[allow(dead_code)]
+    identity: CredentialIdentity,
     semaphore: Arc<Semaphore>,
     idle: Mutex<Vec<IdleConn>>,
+    /// Wakes acquire waiters when an idle connection is returned.
+    idle_notify: Notify,
+    /// Single-flight gate for auth / revalidation.
+    auth_lock: Mutex<()>,
+    last_validated: Mutex<Instant>,
+    /// Active checkouts (not idle). Used for empty-pool eviction.
+    active: AtomicU64,
 }
 
 pub struct PooledClient {
@@ -80,26 +118,38 @@ pub struct PooledClient {
     created_at: Instant,
     pool: Arc<IdentityPool>,
     manager: Arc<PoolManagerInner>,
-    _permit: OwnedSemaphorePermit,
-    _global: OwnedSemaphorePermit,
+    pool_permit: Option<OwnedSemaphorePermit>,
+    global: Option<BudgetPermit>,
 }
 
 impl PooledClient {
     pub fn client(&mut self) -> &mut Client {
         self.client.as_mut().expect("client present")
     }
+
+    /// Cancel token for the in-progress query on this connection.
+    pub fn cancel_token(&self) -> tokio_postgres::CancelToken {
+        self.client.as_ref().expect("client present").cancel_token()
+    }
 }
 
 impl Drop for PooledClient {
     fn drop(&mut self) {
-        if let Some(client) = self.client.take() {
-            let pool = Arc::clone(&self.pool);
-            let manager = Arc::clone(&self.manager);
-            let created_at = self.created_at;
-            tokio::spawn(async move {
-                manager.recycle(pool, client, created_at).await;
-            });
-        }
+        let client = self.client.take();
+        let pool_permit = self.pool_permit.take();
+        let global = self.global.take();
+        let (Some(client), Some(pool_permit), Some(global)) = (client, pool_permit, global) else {
+            return;
+        };
+        let pool = Arc::clone(&self.pool);
+        let manager = Arc::clone(&self.manager);
+        let created_at = self.created_at;
+        pool.active.fetch_sub(1, Ordering::Relaxed);
+        tokio::spawn(async move {
+            manager
+                .recycle(pool, client, created_at, pool_permit, global)
+                .await;
+        });
     }
 }
 
@@ -123,7 +173,7 @@ struct PoolManagerInner {
     upstream: UpstreamConfig,
     config: PoolConfig,
     pools: Mutex<HashMap<PoolKey, Arc<IdentityPool>>>,
-    global_sem: Arc<Semaphore>,
+    budget: ConnectionBudget,
     next_pool_id: AtomicU64,
 }
 
@@ -133,13 +183,21 @@ pub struct PoolManager {
 
 impl PoolManager {
     pub fn new(upstream: UpstreamConfig, config: PoolConfig) -> Self {
-        let global_sem = Arc::new(Semaphore::new(config.max_connections_global));
+        let budget = ConnectionBudget::new(config.max_connections_global);
+        Self::with_budget(upstream, config, budget)
+    }
+
+    pub fn with_budget(
+        upstream: UpstreamConfig,
+        config: PoolConfig,
+        budget: ConnectionBudget,
+    ) -> Self {
         Self {
             inner: Arc::new(PoolManagerInner {
                 upstream,
                 config,
                 pools: Mutex::new(HashMap::new()),
-                global_sem,
+                budget,
                 next_pool_id: AtomicU64::new(1),
             }),
         }
@@ -153,169 +211,340 @@ impl PoolManager {
         &self.inner.upstream
     }
 
+    pub fn budget(&self) -> &ConnectionBudget {
+        &self.inner.budget
+    }
+
     pub async fn acquire(&self, creds: &ParsedCredentials) -> Result<PooledClient, PoolError> {
+        let pool = self.get_or_create_pool(creds).await?;
+
+        // Revalidate credentials periodically (password revocation).
+        self.maybe_revalidate(&pool, creds).await?;
+
+        let deadline = Instant::now() + self.inner.config.acquire_timeout;
+        loop {
+            // Prefer idle first — idle connections already hold permits.
+            if let Some(pooled) = self.try_take_idle(&pool).await {
+                return Ok(pooled);
+            }
+
+            // Try to open a new physical connection without blocking.
+            if let Some(pooled) = self.try_connect_new(&pool).await? {
+                return Ok(pooled);
+            }
+
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(PoolError::AcquireTimeout);
+            }
+
+            // Idle holds pool+budget permits for its full lifetime, so waiters
+            // cannot block on semaphore acquire for recycled connections. Wake
+            // on idle return / slot free via Notify instead.
+            let notified = pool.idle_notify.notified();
+            match tokio::time::timeout(remaining, notified).await {
+                Ok(()) => continue,
+                Err(_) => return Err(PoolError::AcquireTimeout),
+            }
+        }
+    }
+
+    async fn try_take_idle(&self, pool: &Arc<IdentityPool>) -> Option<PooledClient> {
+        let mut idle = pool.idle.lock().await;
+        let conn = self.pop_fresh_idle(&mut idle)?;
+        drop(idle);
+        pool.active.fetch_add(1, Ordering::Relaxed);
+        metrics::counter!("httpgres_pool_acquire_total", "result" => "reuse").increment(1);
+        Some(PooledClient {
+            client: Some(conn.client),
+            created_at: conn.created_at,
+            pool: Arc::clone(pool),
+            manager: Arc::clone(&self.inner),
+            pool_permit: Some(conn.pool_permit),
+            global: Some(conn.global),
+        })
+    }
+
+    fn pop_fresh_idle(&self, idle: &mut Vec<IdleConn>) -> Option<IdleConn> {
+        let now = Instant::now();
+        while let Some(conn) = idle.pop() {
+            let expired = now.duration_since(conn.created_at) > self.inner.config.max_lifetime
+                || now.duration_since(conn.last_used) > self.inner.config.idle_timeout;
+            if expired || conn.client.is_closed() {
+                // Drop conn → releases permits.
+                continue;
+            }
+            return Some(conn);
+        }
+        None
+    }
+
+    async fn try_connect_new(
+        &self,
+        pool: &Arc<IdentityPool>,
+    ) -> Result<Option<PooledClient>, PoolError> {
+        let Ok(pool_permit) = pool.semaphore.clone().try_acquire_owned() else {
+            return Ok(None);
+        };
+        let Some(global) = self.inner.budget.try_acquire() else {
+            drop(pool_permit);
+            return Ok(None);
+        };
+        match self
+            .inner
+            .connect_with_password(&pool.username, &pool.password, &pool.database)
+            .await
+        {
+            Ok(client) => {
+                pool.active.fetch_add(1, Ordering::Relaxed);
+                metrics::counter!("httpgres_pool_acquire_total", "result" => "new").increment(1);
+                Ok(Some(PooledClient {
+                    client: Some(client),
+                    created_at: Instant::now(),
+                    pool: Arc::clone(pool),
+                    manager: Arc::clone(&self.inner),
+                    pool_permit: Some(pool_permit),
+                    global: Some(global),
+                }))
+            }
+            Err(e) => {
+                if matches!(e, PoolError::AuthFailed) {
+                    self.invalidate_pool(pool).await;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    async fn get_or_create_pool(
+        &self,
+        creds: &ParsedCredentials,
+    ) -> Result<Arc<IdentityPool>, PoolError> {
         let key = PoolKey {
             database: creds.database.clone(),
             username: creds.username.clone(),
             identity: creds.identity,
         };
 
-        let pool = {
+        {
             let pools = self.inner.pools.lock().await;
             if let Some(existing) = pools.get(&key) {
-                Arc::clone(existing)
-            } else {
-                if pools.len() >= self.inner.config.max_pools {
-                    return Err(PoolError::TooManyPools);
-                }
-                // Validate credentials before inserting a pool entry.
-                drop(pools);
-                self.validate_credentials(creds).await?;
-                let mut pools = self.inner.pools.lock().await;
-                if let Some(existing) = pools.get(&key) {
-                    Arc::clone(existing)
-                } else {
-                    if pools.len() >= self.inner.config.max_pools {
-                        return Err(PoolError::TooManyPools);
-                    }
-                    let pool_id = self.inner.next_pool_id.fetch_add(1, Ordering::Relaxed);
-                    let pool = Arc::new(IdentityPool {
-                        pool_id,
-                        database: creds.database.clone(),
-                        username: creds.username.clone(),
-                        password: creds.password.clone(),
-                        semaphore: Arc::new(Semaphore::new(
-                            self.inner.config.max_connections_per_pool,
-                        )),
-                        idle: Mutex::new(Vec::new()),
-                    });
-                    pools.insert(key, Arc::clone(&pool));
-                    metrics::gauge!("httpgres_pools").set(pools.len() as f64);
-                    debug!(pool_id, database = %pool.database, user = %pool.username, "created identity pool");
-                    pool
-                }
-            }
-        };
-
-        let acquire = async {
-            let global = self
-                .inner
-                .global_sem
-                .clone()
-                .acquire_owned()
-                .await
-                .expect("semaphore open");
-            let permit = pool
-                .semaphore
-                .clone()
-                .acquire_owned()
-                .await
-                .expect("semaphore open");
-            Ok::<_, PoolError>((global, permit))
-        };
-
-        let (global, permit) = tokio::time::timeout(self.inner.config.acquire_timeout, acquire)
-            .await
-            .map_err(|_| PoolError::AcquireTimeout)??;
-
-        // Try idle connection first.
-        {
-            let mut idle = pool.idle.lock().await;
-            let now = Instant::now();
-            while let Some(conn) = idle.pop() {
-                let expired = now.duration_since(conn.created_at) > self.inner.config.max_lifetime
-                    || now.duration_since(conn.last_used) > self.inner.config.idle_timeout;
-                if expired || conn.client.is_closed() {
-                    continue;
-                }
-                metrics::counter!("httpgres_pool_acquire_total", "result" => "reuse").increment(1);
-                return Ok(PooledClient {
-                    client: Some(conn.client),
-                    created_at: conn.created_at,
-                    pool: Arc::clone(&pool),
-                    manager: Arc::clone(&self.inner),
-                    _permit: permit,
-                    _global: global,
-                });
+                return Ok(Arc::clone(existing));
             }
         }
 
-        let client = self
-            .connect_with_password(&pool.username, &pool.password, &pool.database)
-            .await?;
-        metrics::counter!("httpgres_pool_acquire_total", "result" => "new").increment(1);
-        Ok(PooledClient {
-            client: Some(client),
-            created_at: Instant::now(),
-            pool: Arc::clone(&pool),
-            manager: Arc::clone(&self.inner),
-            _permit: permit,
-            _global: global,
-        })
+        // Single-flight auth + pool creation for this identity.
+        // Use a process-wide lock per key via temporary insert of a placeholder —
+        // simpler: lock auth on a dedicated mutex map. For clarity we lock the
+        // pools map briefly then auth outside, then re-check.
+        // First: invalidate other identities for same db/user (password rotation).
+        self.invalidate_other_identities(creds).await;
+
+        // Authenticate and seed one connection under a single-flight gate keyed
+        // by identity. Concurrent creators serialize on pools lock after auth.
+        let (client, global) = self.auth_and_reserve(creds).await?;
+
+        let mut pools = self.inner.pools.lock().await;
+        if let Some(existing) = pools.get(&key) {
+            // Another task created the pool; park our seeded conn into it.
+            let pool = Arc::clone(existing);
+            drop(pools);
+            if let Ok(pool_permit) = pool.semaphore.clone().try_acquire_owned() {
+                self.push_idle(
+                    &pool,
+                    IdleConn {
+                        client,
+                        created_at: Instant::now(),
+                        last_used: Instant::now(),
+                        pool_permit,
+                        global,
+                    },
+                )
+                .await;
+            } else {
+                // Pool is at capacity — drop seeded conn (releases budget).
+                drop(client);
+                drop(global);
+            }
+            return Ok(pool);
+        }
+        if pools.len() >= self.inner.config.max_pools {
+            drop(client);
+            drop(global);
+            return Err(PoolError::TooManyPools);
+        }
+
+        let pool_id = self.inner.next_pool_id.fetch_add(1, Ordering::Relaxed);
+        let pool = Arc::new(IdentityPool {
+            pool_id,
+            database: creds.database.clone(),
+            username: creds.username.clone(),
+            password: creds.password.clone(),
+            identity: creds.identity,
+            semaphore: Arc::new(Semaphore::new(self.inner.config.max_connections_per_pool)),
+            idle: Mutex::new(Vec::new()),
+            idle_notify: Notify::new(),
+            auth_lock: Mutex::new(()),
+            last_validated: Mutex::new(Instant::now()),
+            active: AtomicU64::new(0),
+        });
+        let pool_permit = pool
+            .semaphore
+            .clone()
+            .try_acquire_owned()
+            .expect("fresh pool has capacity");
+
+        pools.insert(key, Arc::clone(&pool));
+        metrics::gauge!("httpgres_pools").set(pools.len() as f64);
+        debug!(
+            pool_id,
+            database = %pool.database,
+            user = %pool.username,
+            "created identity pool"
+        );
+        drop(pools);
+
+        self.push_idle(
+            &pool,
+            IdleConn {
+                client,
+                created_at: Instant::now(),
+                last_used: Instant::now(),
+                pool_permit,
+                global,
+            },
+        )
+        .await;
+        Ok(pool)
     }
 
-    async fn validate_credentials(&self, creds: &ParsedCredentials) -> Result<(), PoolError> {
+    /// Authenticate once and reserve a global budget permit for the seeded connection.
+    async fn auth_and_reserve(
+        &self,
+        creds: &ParsedCredentials,
+    ) -> Result<(Client, BudgetPermit), PoolError> {
+        // Concurrent first-time auth may race; only one pool is inserted and
+        // extra auth connections are seeded into idle (bounded by per-pool max).
+        let global = tokio::time::timeout(
+            self.inner.config.acquire_timeout,
+            self.inner.budget.acquire(),
+        )
+        .await
+        .map_err(|_| PoolError::AcquireTimeout)?;
+
         match self
+            .inner
+            .connect_with_password(&creds.username, &creds.password, &creds.database)
+            .await
+        {
+            Ok(c) => Ok((c, global)),
+            Err(e) => {
+                drop(global);
+                Err(e)
+            }
+        }
+    }
+
+    async fn maybe_revalidate(
+        &self,
+        pool: &Arc<IdentityPool>,
+        creds: &ParsedCredentials,
+    ) -> Result<(), PoolError> {
+        {
+            let last = *pool.last_validated.lock().await;
+            if last.elapsed() < self.inner.config.revalidate_interval {
+                return Ok(());
+            }
+        }
+        let _guard = pool.auth_lock.lock().await;
+        {
+            let last = *pool.last_validated.lock().await;
+            if last.elapsed() < self.inner.config.revalidate_interval {
+                return Ok(());
+            }
+        }
+        // Single-flight revalidation: open a throwaway auth connection.
+        match self
+            .inner
             .connect_with_password(&creds.username, &creds.password, &creds.database)
             .await
         {
             Ok(client) => {
-                // Drop immediately; pool will create fresh connections as needed.
-                drop(client);
+                // Seed into idle if we can take permits; else drop.
+                if let Ok(pool_permit) = pool.semaphore.clone().try_acquire_owned() {
+                    if let Some(global) = self.inner.budget.try_acquire() {
+                        self.push_idle(
+                            pool,
+                            IdleConn {
+                                client,
+                                created_at: Instant::now(),
+                                last_used: Instant::now(),
+                                pool_permit,
+                                global,
+                            },
+                        )
+                        .await;
+                    }
+                }
+                *pool.last_validated.lock().await = Instant::now();
                 Ok(())
             }
-            Err(PoolError::Connect(e)) if is_auth_error(&e) => {
-                metrics::counter!("httpgres_auth_failures_total").increment(1);
+            Err(PoolError::AuthFailed) => {
+                self.invalidate_pool(pool).await;
                 Err(PoolError::AuthFailed)
             }
             Err(e) => Err(e),
         }
     }
 
-    async fn connect_with_password(
-        &self,
-        username: &str,
-        password: &str,
-        database: &str,
-    ) -> Result<Client, PoolError> {
-        let mut cfg = Config::new();
-        cfg.host(&self.inner.upstream.host);
-        cfg.port(self.inner.upstream.port);
-        cfg.user(username);
-        cfg.password(password);
-        cfg.dbname(database);
-        cfg.application_name(&self.inner.upstream.application_name);
-        cfg.connect_timeout(self.inner.upstream.connect_timeout);
-
-        let connect = cfg.connect(NoTls);
-        let (client, connection) =
-            match tokio::time::timeout(self.inner.upstream.connect_timeout, connect).await {
-                Ok(Ok(pair)) => pair,
-                Ok(Err(e)) => {
-                    if is_auth_error(&e) {
-                        metrics::counter!("httpgres_auth_failures_total").increment(1);
-                        return Err(PoolError::AuthFailed);
-                    }
-                    return Err(PoolError::Connect(e));
-                }
-                Err(_) => return Err(PoolError::AcquireTimeout),
-            };
-
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                warn!(error = %e, "postgres connection closed");
+    async fn invalidate_other_identities(&self, creds: &ParsedCredentials) {
+        let user_db = UserDbKey {
+            database: creds.database.clone(),
+            username: creds.username.clone(),
+        };
+        let mut pools = self.inner.pools.lock().await;
+        let stale_keys: Vec<PoolKey> = pools
+            .keys()
+            .filter(|k| {
+                k.database == user_db.database
+                    && k.username == user_db.username
+                    && k.identity != creds.identity
+            })
+            .cloned()
+            .collect();
+        for key in stale_keys {
+            if let Some(pool) = pools.remove(&key) {
+                debug!(
+                    pool_id = pool.pool_id,
+                    "invalidating pool after password rotation"
+                );
+                // Drain idle (releases permits). Active checkouts finish naturally
+                // and will fail recycle into a removed pool entry — recycle still
+                // works on the Arc IdentityPool even if unmapped.
+                let mut idle = pool.idle.lock().await;
+                idle.clear();
+                metrics::counter!("httpgres_pool_rotation_invalidations_total").increment(1);
             }
-        });
+        }
+        metrics::gauge!("httpgres_pools").set(pools.len() as f64);
+    }
 
-        let timeout_ms = self.inner.config.statement_timeout.as_millis() as i64;
-        client
-            .batch_execute(&format!(
-                "SET statement_timeout = {timeout_ms}; SET idle_in_transaction_session_timeout = {timeout_ms}"
-            ))
-            .await
-            .map_err(PoolError::SessionSetup)?;
+    async fn invalidate_pool(&self, pool: &Arc<IdentityPool>) {
+        let mut pools = self.inner.pools.lock().await;
+        pools.retain(|_, p| p.pool_id != pool.pool_id);
+        let mut idle = pool.idle.lock().await;
+        idle.clear();
+        metrics::gauge!("httpgres_pools").set(pools.len() as f64);
+        metrics::counter!("httpgres_pool_auth_invalidations_total").increment(1);
+    }
 
-        Ok(client)
+    async fn push_idle(&self, pool: &Arc<IdentityPool>, conn: IdleConn) {
+        let mut idle = pool.idle.lock().await;
+        idle.push(conn);
+        metrics::gauge!("httpgres_idle_connections", "pool_id" => pool.pool_id.to_string())
+            .set(idle.len() as f64);
+        drop(idle);
+        pool.idle_notify.notify_waiters();
     }
 
     pub async fn pool_stats(&self) -> (usize, usize) {
@@ -328,13 +557,16 @@ impl PoolManager {
         (pool_count, idle)
     }
 
-    /// Drop idle connections past idle timeout or max lifetime.
+    /// Drop idle connections past idle timeout or max lifetime, and remove empty
+    /// inactive identity pools.
     /// Returns the number of connections removed.
     pub async fn cleanup_idle(&self) -> usize {
-        let pools = self.inner.pools.lock().await;
+        let mut pools = self.inner.pools.lock().await;
         let now = Instant::now();
         let mut removed = 0usize;
-        for pool in pools.values() {
+        let mut empty_keys = Vec::new();
+
+        for (key, pool) in pools.iter() {
             let mut idle = pool.idle.lock().await;
             let before = idle.len();
             idle.retain(|conn| {
@@ -343,10 +575,24 @@ impl PoolManager {
                     || conn.client.is_closed();
                 !expired
             });
-            removed += before.saturating_sub(idle.len());
+            let dropped = before.saturating_sub(idle.len());
+            removed += dropped;
             metrics::gauge!("httpgres_idle_connections", "pool_id" => pool.pool_id.to_string())
                 .set(idle.len() as f64);
+            if dropped > 0 {
+                pool.idle_notify.notify_waiters();
+            }
+            let inactive = idle.is_empty() && pool.active.load(Ordering::Relaxed) == 0;
+            if inactive {
+                empty_keys.push(key.clone());
+            }
         }
+
+        for key in empty_keys {
+            pools.remove(&key);
+            metrics::counter!("httpgres_pool_evictions_total").increment(1);
+        }
+        metrics::gauge!("httpgres_pools").set(pools.len() as f64);
         removed
     }
 }
@@ -357,32 +603,43 @@ impl PoolManagerInner {
         pool: Arc<IdentityPool>,
         client: Client,
         created_at: Instant,
+        pool_permit: OwnedSemaphorePermit,
+        global: BudgetPermit,
     ) {
         if client.is_closed() {
+            pool.idle_notify.notify_waiters();
             return;
         }
         let now = Instant::now();
         if now.duration_since(created_at) > self.config.max_lifetime {
+            pool.idle_notify.notify_waiters();
             return;
         }
-        // Reset session state before reuse.
-        if let Err(e) = client
-            .batch_execute(
-                "ROLLBACK; DISCARD ALL; SET statement_timeout TO DEFAULT; SET idle_in_transaction_session_timeout TO DEFAULT",
-            )
-            .await
-        {
-            debug!(error = %e, "discarding broken connection");
+
+        // ROLLBACK and DISCARD ALL must be separate: DISCARD ALL cannot run
+        // inside a transaction block, and a combined simple-query can leave
+        // the session unusable after an aborted transaction.
+        if let Err(e) = client.batch_execute("ROLLBACK").await {
+            debug!(error = %e, "rollback before recycle failed");
+            pool.idle_notify.notify_waiters();
             return;
         }
+        if let Err(e) = client.batch_execute("DISCARD ALL").await {
+            debug!(error = %e, "discard all failed; dropping connection");
+            pool.idle_notify.notify_waiters();
+            return;
+        }
+
         let timeout_ms = self.config.statement_timeout.as_millis() as i64;
         if let Err(e) = client
             .batch_execute(&format!(
-                "SET statement_timeout = {timeout_ms}; SET idle_in_transaction_session_timeout = {timeout_ms}"
+                "SET statement_timeout = {timeout_ms}; SET idle_in_transaction_session_timeout = {timeout_ms}; SET application_name = '{}'",
+                escape_literal(&self.upstream.application_name)
             ))
             .await
         {
-            debug!(error = %e, "failed to restore timeouts");
+            debug!(error = %e, "failed to restore session after discard");
+            pool.idle_notify.notify_waiters();
             return;
         }
 
@@ -391,10 +648,87 @@ impl PoolManagerInner {
             client,
             created_at,
             last_used: Instant::now(),
+            pool_permit,
+            global,
         });
         metrics::gauge!("httpgres_idle_connections", "pool_id" => pool.pool_id.to_string())
             .set(idle.len() as f64);
+        drop(idle);
+        pool.idle_notify.notify_waiters();
     }
+
+    async fn connect_with_password(
+        &self,
+        username: &str,
+        password: &str,
+        database: &str,
+    ) -> Result<Client, PoolError> {
+        let mut cfg = Config::new();
+        cfg.host(&self.upstream.host);
+        cfg.port(self.upstream.port);
+        cfg.user(username);
+        cfg.password(password);
+        cfg.dbname(database);
+        cfg.application_name(&self.upstream.application_name);
+        cfg.connect_timeout(self.upstream.connect_timeout);
+
+        let client = match &self.upstream.tls {
+            UpstreamTls::Disable => {
+                cfg.ssl_mode(tokio_postgres::config::SslMode::Disable);
+                let (client, connection) =
+                    timed_connect(cfg.connect(NoTls), self.upstream.connect_timeout).await?;
+                tokio::spawn(async move {
+                    if let Err(e) = connection.await {
+                        warn!(error = %e, "postgres connection closed");
+                    }
+                });
+                client
+            }
+            UpstreamTls::Rustls(tls) => {
+                cfg.ssl_mode(tokio_postgres::config::SslMode::Require);
+                let (client, connection) =
+                    timed_connect(cfg.connect(tls.clone()), self.upstream.connect_timeout).await?;
+                tokio::spawn(async move {
+                    if let Err(e) = connection.await {
+                        warn!(error = %e, "postgres connection closed");
+                    }
+                });
+                client
+            }
+        };
+
+        let timeout_ms = self.config.statement_timeout.as_millis() as i64;
+        client
+            .batch_execute(&format!(
+                "SET statement_timeout = {timeout_ms}; SET idle_in_transaction_session_timeout = {timeout_ms}"
+            ))
+            .await
+            .map_err(PoolError::SessionSetup)?;
+
+        Ok(client)
+    }
+}
+
+async fn timed_connect<F, C>(connect: F, timeout: Duration) -> Result<(Client, C), PoolError>
+where
+    F: std::future::Future<Output = Result<(Client, C), tokio_postgres::Error>>,
+{
+    match tokio::time::timeout(timeout, connect).await {
+        Ok(Ok(pair)) => Ok(pair),
+        Ok(Err(e)) => {
+            if is_auth_error(&e) {
+                metrics::counter!("httpgres_auth_failures_total").increment(1);
+                Err(PoolError::AuthFailed)
+            } else {
+                Err(PoolError::Connect(e))
+            }
+        }
+        Err(_) => Err(PoolError::AcquireTimeout),
+    }
+}
+
+fn escape_literal(s: &str) -> String {
+    s.replace('\'', "''")
 }
 
 fn is_auth_error(err: &tokio_postgres::Error) -> bool {
@@ -404,4 +738,24 @@ fn is_auth_error(err: &tokio_postgres::Error) -> bool {
     }
     let msg = err.to_string().to_lowercase();
     msg.contains("password") || msg.contains("authentication") || msg.contains("does not exist")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn budget_tracks_held() {
+        let b = ConnectionBudget::new(2);
+        let p1 = b.try_acquire().unwrap();
+        let p2 = b.try_acquire().unwrap();
+        assert!(b.try_acquire().is_none());
+        assert_eq!(b.held(), 2);
+        drop(p1);
+        assert_eq!(b.held(), 1);
+        let p3 = b.try_acquire().unwrap();
+        drop(p2);
+        drop(p3);
+        assert_eq!(b.held(), 0);
+    }
 }

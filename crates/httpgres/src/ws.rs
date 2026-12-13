@@ -5,6 +5,10 @@
 //! the gateway does not interpret SQL. Client-supplied `address` query
 //! parameters (Neon wsProxy style) are accepted for compatibility and ignored
 //! for routing (SSRF protection).
+//!
+//! Upstream dialing is deferred until the client sends a PostgreSQL StartupMessage
+//! (after optional SSLRequest negotiation), so unauthenticated sockets do not
+//! consume the shared upstream connection budget.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,7 +20,9 @@ use axum::extract::{Query, State, WebSocketUpgrade};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
+use bytes::{Buf, BytesMut};
 use futures_util::{SinkExt, StreamExt};
+use httpgres_pool::{BudgetPermit, ConnectionBudget};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -38,6 +44,7 @@ pub struct WsSessionManager {
     idle_timeout: Duration,
     connect_timeout: Duration,
     max_message_bytes: usize,
+    budget: ConnectionBudget,
 }
 
 impl WsSessionManager {
@@ -46,6 +53,7 @@ impl WsSessionManager {
         idle_timeout: Duration,
         connect_timeout: Duration,
         max_message_bytes: usize,
+        budget: ConnectionBudget,
     ) -> Self {
         Self {
             permits: Arc::new(Semaphore::new(max_sessions.max(1))),
@@ -53,6 +61,7 @@ impl WsSessionManager {
             idle_timeout,
             connect_timeout,
             max_message_bytes,
+            budget,
         }
     }
 
@@ -68,6 +77,14 @@ impl WsSessionManager {
             manager: Arc::clone(self),
             _permit: permit,
         })
+    }
+
+    fn try_budget(&self) -> Option<BudgetPermit> {
+        self.budget.try_acquire()
+    }
+
+    async fn acquire_budget(&self) -> BudgetPermit {
+        self.budget.acquire().await
     }
 }
 
@@ -131,6 +148,41 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         return;
     };
 
+    // Defer upstream dial until the client has sent StartupMessage (auth intent).
+    let (socket, startup_buf) = match read_until_startup(socket, state.ws.idle_timeout).await {
+        Ok(v) => v,
+        Err(e) => {
+            metrics::counter!("httpgres_ws_errors_total", "stage" => "startup").increment(1);
+            debug!(error = %e, "websocket closed before postgres startup");
+            drop(guard);
+            return;
+        }
+    };
+
+    // Unified physical budget — same cap as HTTP pools.
+    let budget_permit = match state.ws.try_budget() {
+        Some(p) => p,
+        None => {
+            // Brief wait for a free slot, then reject.
+            match tokio::time::timeout(state.ws.connect_timeout, state.ws.acquire_budget()).await {
+                Ok(p) => p,
+                Err(_) => {
+                    metrics::counter!("httpgres_ws_rejected_total", "reason" => "budget")
+                        .increment(1);
+                    let mut socket = socket;
+                    let _ = socket
+                        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                            code: 1013,
+                            reason: "upstream connection budget".into(),
+                        })))
+                        .await;
+                    drop(guard);
+                    return;
+                }
+            }
+        }
+    };
+
     let upstream = format!(
         "{}:{}",
         state.pools.upstream().host,
@@ -141,12 +193,16 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
             Some(a) => a,
             None => {
                 metrics::counter!("httpgres_ws_errors_total", "stage" => "resolve").increment(1);
+                drop(budget_permit);
+                drop(guard);
                 return;
             }
         },
         Err(e) => {
             metrics::counter!("httpgres_ws_errors_total", "stage" => "resolve").increment(1);
             debug!(error = %e, "failed to resolve upstream");
+            drop(budget_permit);
+            drop(guard);
             return;
         }
     };
@@ -157,11 +213,15 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         Ok(Err(e)) => {
             metrics::counter!("httpgres_ws_errors_total", "stage" => "connect").increment(1);
             debug!(error = %e, "upstream connect failed");
+            drop(budget_permit);
+            drop(guard);
             return;
         }
         Err(_) => {
             metrics::counter!("httpgres_ws_errors_total", "stage" => "connect_timeout")
                 .increment(1);
+            drop(budget_permit);
+            drop(guard);
             return;
         }
     };
@@ -171,7 +231,8 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     }
 
     metrics::counter!("httpgres_ws_sessions_total").increment(1);
-    let result = pipe(socket, tcp, state.ws.idle_timeout).await;
+    let result = pipe(socket, tcp, startup_buf, state.ws.idle_timeout).await;
+    drop(budget_permit);
     drop(guard);
     if let Err(e) = result {
         debug!(error = %e, "websocket session closed with error");
@@ -179,11 +240,81 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     }
 }
 
+/// Buffer client frames until a PostgreSQL StartupMessage is present.
+/// Handles optional SSLRequest by replying `'N'` (TLS not offered on this path).
+async fn read_until_startup(
+    mut socket: WebSocket,
+    idle_timeout: Duration,
+) -> Result<(WebSocket, BytesMut), anyhow::Error> {
+    let mut buf = BytesMut::new();
+    let deadline = tokio::time::Instant::now() + idle_timeout;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(anyhow::anyhow!("timeout waiting for startup message"));
+        }
+
+        let msg = tokio::time::timeout(remaining, socket.next())
+            .await
+            .map_err(|_| anyhow::anyhow!("timeout waiting for startup message"))?
+            .ok_or_else(|| anyhow::anyhow!("websocket closed"))??;
+
+        match msg {
+            Message::Binary(data) => {
+                buf.extend_from_slice(&data);
+            }
+            Message::Ping(p) => {
+                let _ = socket.send(Message::Pong(p)).await;
+                continue;
+            }
+            Message::Pong(_) => continue,
+            Message::Close(_) => return Err(anyhow::anyhow!("websocket closed")),
+            Message::Text(_) => {
+                return Err(anyhow::anyhow!("unexpected text WebSocket frame"));
+            }
+        }
+
+        // SSLRequest: int32(8) + int32(80877103)
+        while buf.len() >= 8 {
+            let len = i32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
+            if len == 8 {
+                let code = i32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+                if code == 80877103 {
+                    // SSLRequest — decline TLS on the wire-proxy path.
+                    buf.advance(8);
+                    socket
+                        .send(Message::Binary(bytes::Bytes::from_static(b"N")))
+                        .await?;
+                    continue;
+                }
+            }
+            break;
+        }
+
+        // StartupMessage: int32 len (>= 8) + int32 protocol + params…
+        if buf.len() >= 8 {
+            let len = i32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+            if len >= 8 && buf.len() >= len {
+                // Full startup message buffered — ready to dial upstream.
+                return Ok((socket, buf));
+            }
+            if len < 8 {
+                return Err(anyhow::anyhow!("invalid startup message length"));
+            }
+        }
+    }
+}
+
 async fn pipe(
     socket: WebSocket,
-    tcp: TcpStream,
+    mut tcp: TcpStream,
+    startup_buf: BytesMut,
     idle_timeout: Duration,
 ) -> Result<(), anyhow::Error> {
+    // Forward the buffered StartupMessage (and any trailing bytes) first.
+    tcp.write_all(&startup_buf).await?;
+
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (mut tcp_read, mut tcp_write) = tcp.into_split();
     let last_activity = Arc::new(AtomicU64::new(now_ms()));

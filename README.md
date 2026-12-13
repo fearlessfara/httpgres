@@ -88,8 +88,10 @@ Neon HTTP/WS and bridge examples: [docs/neon-compatibility.md](docs/neon-compati
 | `HTTPGRES_LISTEN_ADDR` | `0.0.0.0:8080` | Listen address |
 | `HTTPGRES_UPSTREAM_HOST` | `127.0.0.1` | Allowlisted Postgres host |
 | `HTTPGRES_UPSTREAM_PORT` | `5432` | Postgres port |
-| `HTTPGRES_MAX_CONNECTIONS` | `100` | Global connection cap (HTTP pools) |
+| `HTTPGRES_MAX_CONNECTIONS` | `100` | Unified physical upstream budget (HTTP + WS) |
 | `HTTPGRES_MAX_CONNECTIONS_PER_POOL` | `8` | Per-identity pool size |
+| `HTTPGRES_UPSTREAM_SSLMODE` | `disable` | Upstream TLS: disable / require / verify-ca / verify-full |
+| `HTTPGRES_MAX_BATCH_QUERIES` | `100` | Max statements per HTTP batch |
 | `HTTPGRES_MAX_POOLS` | `64` | Max identity pools |
 | `HTTPGRES_STATEMENT_TIMEOUT_MS` | `30000` | Statement timeout |
 | `HTTPGRES_ACQUIRE_TIMEOUT_MS` | `5000` | Pool acquire timeout |

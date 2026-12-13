@@ -10,6 +10,26 @@ pub fn result_from_rows(
     array_mode: bool,
     raw_text_output: bool,
 ) -> Result<NeonQueryResult, String> {
+    result_from_rows_bounded(
+        columns,
+        rows,
+        command_tag,
+        array_mode,
+        raw_text_output,
+        usize::MAX,
+    )
+}
+
+/// Encode rows while tracking approximate JSON size so oversized results are
+/// rejected without buffering an unbounded serde payload first.
+pub fn result_from_rows_bounded(
+    columns: &[Column],
+    rows: &[Row],
+    command_tag: &str,
+    array_mode: bool,
+    raw_text_output: bool,
+    max_response_bytes: usize,
+) -> Result<NeonQueryResult, String> {
     let fields: Vec<NeonField> = columns
         .iter()
         .map(|c| NeonField {
@@ -23,9 +43,22 @@ pub fn result_from_rows(
         })
         .collect();
 
+    let mut approx = serde_json::to_vec(&fields).map(|b| b.len()).unwrap_or(0);
+    // Envelope overhead for command / rowCount / rowAsArray.
+    approx = approx.saturating_add(64);
+    if approx > max_response_bytes {
+        return Err("response too large".into());
+    }
+
     let mut out_rows = Vec::with_capacity(rows.len());
     for row in rows {
-        out_rows.push(encode_row(row, columns, array_mode, raw_text_output)?);
+        let encoded = encode_row(row, columns, array_mode, raw_text_output)?;
+        let row_bytes = serde_json::to_vec(&encoded).map(|b| b.len()).unwrap_or(0);
+        approx = approx.saturating_add(row_bytes).saturating_add(1);
+        if approx > max_response_bytes {
+            return Err("response too large".into());
+        }
+        out_rows.push(encoded);
     }
 
     let (command, row_count) = parse_command_tag(command_tag);
