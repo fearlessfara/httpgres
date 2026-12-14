@@ -1,8 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [0.7.0] — 2026-12-14
 
-v0.7 performance, pooling, and observability work on `perf/v0.7-pooling-observability` (not released / not version-bumped yet).
+v0.7 performance, pooling, and observability milestone (#24).
 
 ### Gateway / pool
 
@@ -18,6 +18,10 @@ v0.7 performance, pooling, and observability work on `perf/v0.7-pooling-observab
 - `docs/metrics.md`, `docs/observability.md`, `docs/serverless.md`
 - `perf-compare` workflow + `scripts/perf/compare-bench-results.py`
 - SDK diagnostics hooks; WS `BytesMut` freeze path
+
+### Packages
+
+- Lockstep `0.7.0` across Rust client, npm packages, Python driver, and GHCR image
 
 ## [0.6.0] — 2026-12-14
 

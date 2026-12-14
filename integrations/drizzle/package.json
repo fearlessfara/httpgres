@@ -1,6 +1,6 @@
 {
   "name": "@httpgres/drizzle",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Drizzle ORM helper for @httpgres/client (HTTP / Neon-compatible)",
   "license": "Apache-2.0",
   "author": "HTTPgres contributors",
