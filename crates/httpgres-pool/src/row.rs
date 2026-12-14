@@ -12,18 +12,25 @@ pub fn result_from_rows(
     array_mode: bool,
     raw_text_output: bool,
 ) -> Result<NeonQueryResult, String> {
-    result_from_rows_bounded(
+    Ok(result_from_rows_encoded(
         columns,
         rows,
         command_tag,
         array_mode,
         raw_text_output,
         usize::MAX,
-    )
+    )?
+    .result)
 }
 
-/// Encode rows while tracking approximate JSON size so oversized results are
-/// rejected without buffering an unbounded serde payload first.
+/// Query result plus Neon-shaped JSON written in a single pass (exact size).
+pub struct EncodedQuery {
+    pub result: NeonQueryResult,
+    pub neon_json: Vec<u8>,
+}
+
+/// Encode rows into a Neon JSON document while enforcing `max_response_bytes`
+/// against the final buffer length (no separate size-only serialise pass).
 pub fn result_from_rows_bounded(
     columns: &[Column],
     rows: &[Row],
@@ -32,6 +39,26 @@ pub fn result_from_rows_bounded(
     raw_text_output: bool,
     max_response_bytes: usize,
 ) -> Result<NeonQueryResult, String> {
+    Ok(result_from_rows_encoded(
+        columns,
+        rows,
+        command_tag,
+        array_mode,
+        raw_text_output,
+        max_response_bytes,
+    )?
+    .result)
+}
+
+/// Single-pass Neon JSON encode + structured result.
+pub fn result_from_rows_encoded(
+    columns: &[Column],
+    rows: &[Row],
+    command_tag: &str,
+    array_mode: bool,
+    raw_text_output: bool,
+    max_response_bytes: usize,
+) -> Result<EncodedQuery, String> {
     let fields: Vec<NeonField> = columns
         .iter()
         .map(|c| NeonField {
@@ -45,32 +72,108 @@ pub fn result_from_rows_bounded(
         })
         .collect();
 
-    let mut approx = serde_json::to_vec(&fields).map(|b| b.len()).unwrap_or(0);
-    // Envelope overhead for command / rowCount / rowAsArray.
-    approx = approx.saturating_add(64);
-    if approx > max_response_bytes {
+    let (command, row_count) = parse_command_tag(command_tag);
+
+    // Build the Neon document into one buffer. Row Values are retained for
+    // callers that need structured access (native envelope / tests).
+    let mut buf = Vec::with_capacity(256 + rows.len().saturating_mul(32));
+    buf.extend_from_slice(br#"{"fields":"#);
+    serde_json::to_writer(&mut buf, &fields).map_err(|e| e.to_string())?;
+    if buf.len() > max_response_bytes {
         return Err("response too large".into());
     }
+    buf.extend_from_slice(br#","rows":["#);
 
     let mut out_rows = Vec::with_capacity(rows.len());
-    for row in rows {
+    for (i, row) in rows.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
         let encoded = encode_row(row, columns, array_mode, raw_text_output)?;
-        let row_bytes = serde_json::to_vec(&encoded).map(|b| b.len()).unwrap_or(0);
-        approx = approx.saturating_add(row_bytes).saturating_add(1);
-        if approx > max_response_bytes {
+        serde_json::to_writer(&mut buf, &encoded).map_err(|e| e.to_string())?;
+        if buf.len() > max_response_bytes {
             return Err("response too large".into());
         }
         out_rows.push(encoded);
     }
 
-    let (command, row_count) = parse_command_tag(command_tag);
-    Ok(NeonQueryResult {
-        fields,
-        rows: out_rows,
-        command,
-        row_count,
-        row_as_array: array_mode,
+    buf.extend_from_slice(br#"],"command":"#);
+    serde_json::to_writer(&mut buf, &command).map_err(|e| e.to_string())?;
+    buf.extend_from_slice(br#","rowCount":"#);
+    match row_count {
+        Some(n) => {
+            use std::io::Write;
+            write!(&mut buf, "{n}").map_err(|e| e.to_string())?;
+        }
+        None => buf.extend_from_slice(b"null"),
+    }
+    buf.extend_from_slice(br#","rowAsArray":"#);
+    buf.extend_from_slice(if array_mode { b"true" } else { b"false" });
+    buf.push(b'}');
+
+    if buf.len() > max_response_bytes {
+        return Err("response too large".into());
+    }
+
+    Ok(EncodedQuery {
+        result: NeonQueryResult {
+            fields,
+            rows: out_rows,
+            command,
+            row_count,
+            row_as_array: array_mode,
+        },
+        neon_json: buf,
     })
+}
+
+/// Encode a native `/v1/query` envelope from an existing result without cloning
+/// object rows (array-mode results are converted once).
+pub fn encode_native_json(result: &NeonQueryResult) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+
+    let owned_rows: Option<Vec<Value>> = if result.row_as_array {
+        Some(
+            result
+                .rows
+                .iter()
+                .map(|row| match row {
+                    Value::Array(arr) => {
+                        let mut map = serde_json::Map::new();
+                        for (i, field) in result.fields.iter().enumerate() {
+                            map.insert(
+                                field.name.clone(),
+                                arr.get(i).cloned().unwrap_or(Value::Null),
+                            );
+                        }
+                        Value::Object(map)
+                    }
+                    other => other.clone(),
+                })
+                .collect(),
+        )
+    } else {
+        None
+    };
+    let rows: &[Value] = match &owned_rows {
+        Some(v) => v.as_slice(),
+        None => result.rows.as_slice(),
+    };
+
+    let mut buf = Vec::with_capacity(64 + rows.len().saturating_mul(32));
+    buf.extend_from_slice(br#"{"rows":"#);
+    serde_json::to_writer(&mut buf, rows).map_err(|e| e.to_string())?;
+    buf.extend_from_slice(br#","rowCount":"#);
+    match result.row_count {
+        Some(n) => write!(&mut buf, "{n}").map_err(|e| e.to_string())?,
+        None => buf.extend_from_slice(b"null"),
+    }
+    buf.extend_from_slice(br#","command":"#);
+    serde_json::to_writer(&mut buf, &result.command).map_err(|e| e.to_string())?;
+    buf.extend_from_slice(br#","fields":"#);
+    serde_json::to_writer(&mut buf, &result.fields).map_err(|e| e.to_string())?;
+    buf.push(b'}');
+    Ok(buf)
 }
 
 pub fn encode_row_value(

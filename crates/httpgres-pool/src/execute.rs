@@ -9,7 +9,7 @@ use tracing::debug;
 
 use crate::manager::{PoolError, PooledClient};
 use crate::params::AnyTextParam;
-use crate::row::result_from_rows_bounded;
+use crate::row::result_from_rows_encoded;
 use crate::session::sql_may_dirty_session;
 use crate::tls::{cancel_with_tls, UpstreamTls};
 
@@ -170,7 +170,7 @@ impl QueryExecutor {
         if sql_may_dirty_session(query) {
             client.mark_dirty();
         }
-        let result = run_query_cached(
+        let encoded = run_query_cached(
             client,
             query,
             params,
@@ -179,11 +179,10 @@ impl QueryExecutor {
             max_response_bytes,
         )
         .await?;
-        let json = serde_json::to_vec(&result).map_err(|e| ExecuteError::Encode(e.to_string()))?;
-        if json.len() > max_response_bytes {
-            return Err(ExecuteError::ResponseTooLarge);
-        }
-        Ok(QueryResponse { result, json })
+        Ok(QueryResponse {
+            result: encoded.result,
+            json: encoded.neon_json,
+        })
     }
 
     /// Run a query with an enforceable deadline. On timeout, issues a PostgreSQL
@@ -259,11 +258,14 @@ impl QueryExecutor {
 
         let tx = builder.start().await?;
         let mut results = Vec::with_capacity(queries.len());
-        let mut total_bytes = 0usize;
-        for (q, stmt) in queries.iter().zip(prepared.iter()) {
+        // Build `{"results":[...]}` from per-query Neon JSON fragments (no
+        // intermediate size-only serialise + no final clone of all results).
+        let mut json = Vec::with_capacity(64);
+        json.extend_from_slice(br#"{"results":["#);
+        for (qi, (q, stmt)) in queries.iter().zip(prepared.iter()).enumerate() {
             let array_mode = q.array_mode.unwrap_or(default_array_mode);
             let params = q.pg_params();
-            let remaining = max_response_bytes.saturating_sub(total_bytes);
+            let remaining = max_response_bytes.saturating_sub(json.len().saturating_add(2));
             if remaining == 0 {
                 if let Err(rb) = tx.rollback().await {
                     debug!(error = %rb, "rollback after batch size limit");
@@ -281,16 +283,18 @@ impl QueryExecutor {
             )
             .await
             {
-                Ok(r) => {
-                    let approx = serde_json::to_vec(&r).map(|b| b.len()).unwrap_or(0);
-                    total_bytes = total_bytes.saturating_add(approx);
-                    if total_bytes > max_response_bytes {
+                Ok(encoded) => {
+                    if qi > 0 {
+                        json.push(b',');
+                    }
+                    json.extend_from_slice(&encoded.neon_json);
+                    if json.len().saturating_add(2) > max_response_bytes {
                         if let Err(rb) = tx.rollback().await {
                             debug!(error = %rb, "rollback after batch size limit");
                         }
                         return Err(ExecuteError::ResponseTooLarge);
                     }
-                    results.push(r);
+                    results.push(encoded.result);
                 }
                 Err(e) => {
                     if let Err(rb) = tx.rollback().await {
@@ -301,11 +305,7 @@ impl QueryExecutor {
             }
         }
         tx.commit().await?;
-        let envelope = httpgres_protocol::NeonBatchResult {
-            results: results.clone(),
-        };
-        let json =
-            serde_json::to_vec(&envelope).map_err(|e| ExecuteError::Encode(e.to_string()))?;
+        json.extend_from_slice(b"]}");
         if json.len() > max_response_bytes {
             return Err(ExecuteError::ResponseTooLarge);
         }
@@ -408,7 +408,7 @@ async fn run_query_cached(
     array_mode: bool,
     raw_text_output: bool,
     max_response_bytes: usize,
-) -> Result<NeonQueryResult, ExecuteError> {
+) -> Result<crate::row::EncodedQuery, ExecuteError> {
     let stmt = client.prepare_cached(query).await?;
     run_prepared_on(
         client.client(),
@@ -430,7 +430,7 @@ async fn run_prepared_on<C: GenericQuery>(
     array_mode: bool,
     raw_text_output: bool,
     max_response_bytes: usize,
-) -> Result<NeonQueryResult, ExecuteError> {
+) -> Result<crate::row::EncodedQuery, ExecuteError> {
     let owned: Vec<AnyTextParam> = params.iter().cloned().map(AnyTextParam).collect();
     let param_refs: Vec<&(dyn ToSql + Sync)> =
         owned.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
@@ -445,7 +445,7 @@ async fn run_prepared_on<C: GenericQuery>(
         (rows, tag)
     };
 
-    result_from_rows_bounded(
+    result_from_rows_encoded(
         stmt.columns(),
         &rows,
         &command_tag,

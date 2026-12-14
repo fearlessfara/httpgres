@@ -231,16 +231,18 @@ async fn handle_query_inner(
         )
         .await
         .map(|batch| {
-            serde_json::json!({
-                "results": batch.results.iter().map(|r| {
-                    serde_json::json!({
-                        "rows": object_rows(r),
-                        "rowCount": r.row_count,
-                        "command": r.command,
-                        "fields": r.fields,
-                    })
-                }).collect::<Vec<_>>()
-            })
+            // Assemble native batch envelope from per-result native JSON fragments.
+            let mut buf = Vec::with_capacity(64);
+            buf.extend_from_slice(br#"{"results":["#);
+            for (i, r) in batch.results.iter().enumerate() {
+                if i > 0 {
+                    buf.push(b',');
+                }
+                let frag = httpgres_pool::encode_native_json(r).unwrap_or_default();
+                buf.extend_from_slice(&frag);
+            }
+            buf.extend_from_slice(b"]}");
+            buf
         })
     } else if let Some(query) = &req.query {
         QueryExecutor::execute_one_with_deadline(
@@ -254,13 +256,9 @@ async fn handle_query_inner(
             &tls,
         )
         .await
-        .map(|r| {
-            serde_json::json!({
-                "rows": object_rows(&r.result),
-                "rowCount": r.result.row_count,
-                "command": r.result.command,
-                "fields": r.result.fields,
-            })
+        .and_then(|r| {
+            httpgres_pool::encode_native_json(&r.result)
+                .map_err(httpgres_pool::ExecuteError::Encode)
         })
     } else {
         return with_no_store(
@@ -277,7 +275,7 @@ async fn handle_query_inner(
         .record(started.elapsed().as_secs_f64());
 
     match result {
-        Ok(value) => {
+        Ok(body) => {
             audit::sql_event(
                 state.audit_log,
                 audit::SqlAudit {
@@ -290,7 +288,14 @@ async fn handle_query_inner(
                     error_code: None,
                 },
             );
-            with_no_store((StatusCode::OK, axum::Json(value)).into_response())
+            with_no_store(
+                (
+                    StatusCode::OK,
+                    [("content-type", "application/json")],
+                    body,
+                )
+                    .into_response(),
+            )
         }
         Err(err) => {
             audit::sql_event(
@@ -326,32 +331,6 @@ fn locked_response(retry_after_secs: u64) -> axum::response::Response {
             .insert(axum::http::header::RETRY_AFTER, value);
     }
     response
-}
-
-fn object_rows(r: &httpgres_protocol::NeonQueryResult) -> serde_json::Value {
-    if r.row_as_array {
-        // Convert array rows to objects using field names.
-        let rows: Vec<serde_json::Value> = r
-            .rows
-            .iter()
-            .map(|row| match row {
-                serde_json::Value::Array(arr) => {
-                    let mut map = serde_json::Map::new();
-                    for (i, field) in r.fields.iter().enumerate() {
-                        map.insert(
-                            field.name.clone(),
-                            arr.get(i).cloned().unwrap_or(serde_json::Value::Null),
-                        );
-                    }
-                    serde_json::Value::Object(map)
-                }
-                other => other.clone(),
-            })
-            .collect();
-        serde_json::Value::Array(rows)
-    } else {
-        serde_json::Value::Array(r.rows.clone())
-    }
 }
 
 fn credentials_from_headers(headers: &HeaderMap) -> Result<ParsedCredentials, &'static str> {
