@@ -129,6 +129,9 @@ pub struct PooledClient {
     stmts: StmtLru,
     /// When true, recycle must DISCARD ALL (session state may be dirty).
     session_dirty: bool,
+    /// When true, recycle must `ROLLBACK` (open/aborted txn or cancel). Clean
+    /// single-statement success paths leave this false to skip a round-trip.
+    needs_rollback: bool,
 }
 
 impl PooledClient {
@@ -144,10 +147,20 @@ impl PooledClient {
     /// Mark the session as needing a full `DISCARD ALL` on recycle.
     pub fn mark_dirty(&mut self) {
         self.session_dirty = true;
+        self.needs_rollback = true;
     }
 
     pub fn is_dirty(&self) -> bool {
         self.session_dirty
+    }
+
+    /// Mark that recycle must issue `ROLLBACK` (batch txn / cancel / unsure).
+    pub fn mark_needs_rollback(&mut self) {
+        self.needs_rollback = true;
+    }
+
+    pub fn clear_needs_rollback(&mut self) {
+        self.needs_rollback = false;
     }
 
     /// Prepare with a per-connection LRU cache (survives light recycle).
@@ -189,10 +202,20 @@ impl Drop for PooledClient {
         let created_at = self.created_at;
         let stmts = std::mem::take(&mut self.stmts);
         let dirty = self.session_dirty;
+        let needs_rollback = self.needs_rollback;
         pool.active.fetch_sub(1, Ordering::Relaxed);
         tokio::spawn(async move {
             manager
-                .recycle(pool, client, created_at, pool_permit, global, stmts, dirty)
+                .recycle(
+                    pool,
+                    client,
+                    created_at,
+                    pool_permit,
+                    global,
+                    stmts,
+                    dirty,
+                    needs_rollback,
+                )
                 .await;
         });
     }
@@ -309,6 +332,7 @@ impl PoolManager {
             global: Some(conn.global),
             stmts: conn.stmts,
             session_dirty: false,
+            needs_rollback: false,
         })
     }
 
@@ -354,6 +378,7 @@ impl PoolManager {
                     global: Some(global),
                     stmts: StmtLru::new(),
                     session_dirty: false,
+                    needs_rollback: false,
                 }))
             }
             Err(e) => {
@@ -660,6 +685,7 @@ impl PoolManagerInner {
         global: BudgetPermit,
         mut stmts: StmtLru,
         dirty: bool,
+        needs_rollback: bool,
     ) {
         if client.is_closed() {
             pool.idle_notify.notify_waiters();
@@ -671,13 +697,16 @@ impl PoolManagerInner {
             return;
         }
 
-        // Always ROLLBACK first (clears aborted transactions). DISCARD ALL is
-        // reserved for dirty sessions so prepared-statement caches survive the
-        // common HTTP SELECT/DML path.
-        if let Err(e) = client.batch_execute("ROLLBACK").await {
-            debug!(error = %e, "rollback before recycle failed");
-            pool.idle_notify.notify_waiters();
-            return;
+        // ROLLBACK when the checkout may have left an open/aborted transaction
+        // (batch, cancel, dirty session). Clean single-statement success paths
+        // skip the round-trip. DISCARD ALL remains reserved for dirty sessions
+        // so prepared-statement caches survive the common HTTP SELECT/DML path.
+        if dirty || needs_rollback {
+            if let Err(e) = client.batch_execute("ROLLBACK").await {
+                debug!(error = %e, "rollback before recycle failed");
+                pool.idle_notify.notify_waiters();
+                return;
+            }
         }
 
         if dirty {
@@ -700,8 +729,11 @@ impl PoolManagerInner {
                 pool.idle_notify.notify_waiters();
                 return;
             }
-        } else {
+        } else if needs_rollback {
             metrics::counter!("httpgres_pool_recycle_total", "mode" => "light").increment(1);
+        } else {
+            metrics::counter!("httpgres_pool_recycle_total", "mode" => "light_skip_rollback")
+                .increment(1);
         }
 
         let mut idle = pool.idle.lock().await;

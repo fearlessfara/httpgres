@@ -217,6 +217,7 @@ impl QueryExecutor {
             Ok(r) => r,
             Err(_) => {
                 let _ = cancel_with_tls(&token, tls).await;
+                client.mark_needs_rollback();
                 metrics::counter!("httpgres_query_cancellations_total", "reason" => "deadline")
                     .increment(1);
                 Err(ExecuteError::DeadlineExceeded)
@@ -246,11 +247,10 @@ impl QueryExecutor {
 
         // Prepare outside the transaction so the per-connection cache applies;
         // Statements prepared on Client are valid inside a subsequent Transaction.
-        let mut prepared = Vec::with_capacity(queries.len());
-        for q in queries {
-            let stmt = client.prepare_cached(&q.query).await?;
-            prepared.push(stmt);
-        }
+        // Dedupe identical SQL in the batch: resolve cache hits first, then prepare
+        // each distinct miss once (order of results is unchanged).
+        let prepared = prepare_batch_statements(client, queries).await?;
+        client.mark_needs_rollback();
 
         let mut builder = client.client().build_transaction();
         if let Some(level) = options.isolation_level {
@@ -276,6 +276,8 @@ impl QueryExecutor {
             if remaining == 0 {
                 if let Err(rb) = tx.rollback().await {
                     debug!(error = %rb, "rollback after batch size limit");
+                } else {
+                    client.clear_needs_rollback();
                 }
                 return Err(ExecuteError::ResponseTooLarge);
             }
@@ -299,6 +301,8 @@ impl QueryExecutor {
                     if json.len().saturating_add(2) > max_response_bytes {
                         if let Err(rb) = tx.rollback().await {
                             debug!(error = %rb, "rollback after batch size limit");
+                        } else {
+                            client.clear_needs_rollback();
                         }
                         return Err(ExecuteError::ResponseTooLarge);
                     }
@@ -307,12 +311,16 @@ impl QueryExecutor {
                 Err(e) => {
                     if let Err(rb) = tx.rollback().await {
                         debug!(error = %rb, "rollback after batch failure");
+                    } else {
+                        client.clear_needs_rollback();
                     }
                     return Err(e);
                 }
             }
         }
         tx.commit().await?;
+        // Transaction closed cleanly — recycle does not need another ROLLBACK.
+        client.clear_needs_rollback();
         json.extend_from_slice(b"]}");
         if json.len() > max_response_bytes {
             return Err(ExecuteError::ResponseTooLarge);
@@ -348,6 +356,7 @@ impl QueryExecutor {
             Ok(r) => r,
             Err(_) => {
                 let _ = cancel_with_tls(&token, tls).await;
+                client.mark_needs_rollback();
                 metrics::counter!("httpgres_query_cancellations_total", "reason" => "deadline")
                     .increment(1);
                 Err(ExecuteError::DeadlineExceeded)
@@ -409,6 +418,39 @@ fn map_isolation(level: IsolationLevel) -> tokio_postgres::IsolationLevel {
         IsolationLevel::RepeatableRead => tokio_postgres::IsolationLevel::RepeatableRead,
         IsolationLevel::Serializable => tokio_postgres::IsolationLevel::Serializable,
     }
+}
+
+/// Prepare each distinct SQL once; share `Statement` handles across duplicates.
+async fn prepare_batch_statements(
+    client: &mut PooledClient,
+    queries: &[NeonQuery],
+) -> Result<Vec<Statement>, ExecuteError> {
+    use std::collections::HashMap;
+
+    // Collect unique SQL in first-seen order, then prepare once each.
+    let mut unique_order: Vec<&str> = Vec::with_capacity(queries.len());
+    let mut seen: HashMap<&str, ()> = HashMap::with_capacity(queries.len());
+    for q in queries {
+        let sql = q.query.as_str();
+        if seen.insert(sql, ()).is_none() {
+            unique_order.push(sql);
+        }
+    }
+    let mut by_sql: HashMap<&str, Statement> = HashMap::with_capacity(unique_order.len());
+    for sql in unique_order {
+        let stmt = client.prepare_cached(sql).await?;
+        by_sql.insert(sql, stmt);
+    }
+    let mut prepared = Vec::with_capacity(queries.len());
+    for q in queries {
+        prepared.push(
+            by_sql
+                .get(q.query.as_str())
+                .expect("prepared for every query SQL")
+                .clone(),
+        );
+    }
+    Ok(prepared)
 }
 
 #[allow(clippy::too_many_arguments)]
