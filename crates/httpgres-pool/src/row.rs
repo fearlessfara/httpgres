@@ -1,6 +1,6 @@
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use httpgres_protocol::{NeonField, NeonQueryResult};
-use serde_json::{json, Value};
+use serde_json::{Number, Value};
 use tokio_postgres::types::{FromSql, Kind, Type, WrongType};
 use tokio_postgres::{Column, Row};
 use uuid::Uuid;
@@ -416,8 +416,8 @@ pub fn encode_row_value(
             let v: Option<i16> = row.try_get(idx).map_err(|e| e.to_string())?;
             Ok(match v {
                 None => Value::Null,
-                Some(n) if raw_text_output => Value::String(n.to_string()),
-                Some(n) => json!(n),
+                Some(n) if raw_text_output => Value::String(itoa_i64(i64::from(n))),
+                Some(n) => Value::Number(Number::from(n)),
             })
         }
         23 => {
@@ -425,8 +425,8 @@ pub fn encode_row_value(
             let v: Option<i32> = row.try_get(idx).map_err(|e| e.to_string())?;
             Ok(match v {
                 None => Value::Null,
-                Some(n) if raw_text_output => Value::String(n.to_string()),
-                Some(n) => json!(n),
+                Some(n) if raw_text_output => Value::String(itoa_i64(i64::from(n))),
+                Some(n) => Value::Number(Number::from(n)),
             })
         }
         20 => {
@@ -434,7 +434,7 @@ pub fn encode_row_value(
             let v: Option<i64> = row.try_get(idx).map_err(|e| e.to_string())?;
             Ok(match v {
                 None => Value::Null,
-                Some(n) => Value::String(n.to_string()),
+                Some(n) => Value::String(itoa_i64(n)),
             })
         }
         700 => {
@@ -443,7 +443,7 @@ pub fn encode_row_value(
             Ok(match v {
                 None => Value::Null,
                 Some(n) if raw_text_output => Value::String(float32_to_pg_text(n)),
-                Some(n) if n.is_finite() => json!(n),
+                Some(n) if n.is_finite() => number_from_f64(f64::from(n)),
                 Some(n) => Value::String(float32_to_pg_text(n)),
             })
         }
@@ -453,7 +453,7 @@ pub fn encode_row_value(
             Ok(match v {
                 None => Value::Null,
                 Some(n) if raw_text_output => Value::String(float_to_pg_text(n)),
-                Some(n) if n.is_finite() => json!(n),
+                Some(n) if n.is_finite() => number_from_f64(n),
                 Some(n) => Value::String(float_to_pg_text(n)),
             })
         }
@@ -471,8 +471,8 @@ pub fn encode_row_value(
                 let v: Option<u32> = row.try_get(idx).map_err(|e| e.to_string())?;
                 return Ok(match v {
                     None => Value::Null,
-                    Some(n) if raw_text_output => Value::String(n.to_string()),
-                    Some(n) => json!(n),
+                    Some(n) if raw_text_output => Value::String(itoa_u64(u64::from(n))),
+                    Some(n) => Value::Number(Number::from(n)),
                 });
             }
             let v: Option<String> = row.try_get(idx).map_err(|e| e.to_string())?;
@@ -585,31 +585,33 @@ fn encode_array(
         }),
         21 => encode_vec_opt::<i16, _>(row, idx, raw_text_output, |n| {
             if raw_text_output {
-                Value::String(n.to_string())
+                Value::String(itoa_i64(i64::from(n)))
             } else {
-                json!(n)
+                Value::Number(Number::from(n))
             }
         }),
         23 => encode_vec_opt::<i32, _>(row, idx, raw_text_output, |n| {
             if raw_text_output {
-                Value::String(n.to_string())
+                Value::String(itoa_i64(i64::from(n)))
             } else {
-                json!(n)
+                Value::Number(Number::from(n))
             }
         }),
-        20 => encode_vec_opt::<i64, _>(row, idx, raw_text_output, |n| Value::String(n.to_string())),
+        20 => encode_vec_opt::<i64, _>(row, idx, raw_text_output, |n| {
+            Value::String(itoa_i64(n))
+        }),
         700 => encode_vec_opt::<f32, _>(row, idx, raw_text_output, |n| {
             if raw_text_output || !n.is_finite() {
                 Value::String(float32_to_pg_text(n))
             } else {
-                json!(n)
+                number_from_f64(f64::from(n))
             }
         }),
         701 => encode_vec_opt::<f64, _>(row, idx, raw_text_output, |n| {
             if raw_text_output || !n.is_finite() {
                 Value::String(float_to_pg_text(n))
             } else {
-                json!(n)
+                number_from_f64(n)
             }
         }),
         25 | 1043 | 1042 | 19 => {
@@ -652,6 +654,25 @@ where
                 .collect(),
         ),
     })
+}
+
+#[inline]
+fn itoa_i64(n: i64) -> String {
+    let mut buf = itoa::Buffer::new();
+    buf.format(n).to_string()
+}
+
+#[inline]
+fn itoa_u64(n: u64) -> String {
+    let mut buf = itoa::Buffer::new();
+    buf.format(n).to_string()
+}
+
+#[inline]
+fn number_from_f64(n: f64) -> Value {
+    Number::from_f64(n)
+        .map(Value::Number)
+        .unwrap_or(Value::Null)
 }
 
 fn bytea_to_pg_text(b: &[u8]) -> String {

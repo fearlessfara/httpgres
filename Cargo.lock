@@ -1061,6 +1061,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "httpgres-protocol",
+ "itoa",
  "metrics",
  "postgres-protocol",
  "rustls",

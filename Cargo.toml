@@ -30,6 +30,11 @@ rust-version = "1.88"
 # Server/internal crates stay unpublished; `httpgres-client` opts into crates.io.
 publish = false
 
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+
 [workspace.dependencies]
 anyhow = "1"
 axum = { version = "0.8", features = ["http1", "http2", "json", "tokio", "query", "ws"] }
@@ -69,5 +74,6 @@ percent-encoding = "2"
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 ipnet = "2"
+itoa = "1"
 zeroize = { version = "1", features = ["std"] }
 subtle = "2"
