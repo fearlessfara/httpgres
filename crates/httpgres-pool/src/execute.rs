@@ -9,7 +9,9 @@ use tracing::debug;
 
 use crate::manager::{PoolError, PooledClient};
 use crate::params::AnyTextParam;
-use crate::row::{command_tag_for_query, encode_from_row_stream, result_from_rows_encoded};
+use crate::row::{
+    command_tag_for_query, encode_from_row_stream, result_from_rows_encoded, ResponseFormat,
+};
 use crate::session::sql_may_dirty_session;
 use crate::tls::{cancel_with_tls, UpstreamTls};
 
@@ -159,8 +161,8 @@ pub struct BatchResponse {
 pub struct QueryExecutor;
 
 impl QueryExecutor {
-    /// `retain_rows`: keep structured `NeonQueryResult.rows` (needed for native
-    /// envelope rebuild). Neon `/sql` can pass `false` to avoid retaining Values.
+    /// `format` selects the final wire JSON before execute (Neon vs native).
+    /// Structured rows are not retained on the hot path (`retain_rows = false`).
     pub async fn execute_one(
         client: &mut PooledClient,
         query: &str,
@@ -168,7 +170,7 @@ impl QueryExecutor {
         array_mode: bool,
         raw_text_output: bool,
         max_response_bytes: usize,
-        retain_rows: bool,
+        format: ResponseFormat,
     ) -> Result<QueryResponse, ExecuteError> {
         if sql_may_dirty_session(query) {
             client.mark_dirty();
@@ -180,12 +182,13 @@ impl QueryExecutor {
             array_mode,
             raw_text_output,
             max_response_bytes,
-            retain_rows,
+            false,
+            format,
         )
         .await?;
         Ok(QueryResponse {
             result: encoded.result,
-            json: encoded.neon_json,
+            json: encoded.json,
         })
     }
 
@@ -199,7 +202,7 @@ impl QueryExecutor {
         array_mode: bool,
         raw_text_output: bool,
         max_response_bytes: usize,
-        retain_rows: bool,
+        format: ResponseFormat,
         deadline: Duration,
         tls: &UpstreamTls,
     ) -> Result<QueryResponse, ExecuteError> {
@@ -211,7 +214,7 @@ impl QueryExecutor {
             array_mode,
             raw_text_output,
             max_response_bytes,
-            retain_rows,
+            format,
         );
         match tokio::time::timeout(deadline, fut).await {
             Ok(r) => r,
@@ -234,7 +237,7 @@ impl QueryExecutor {
         raw_text_output: bool,
         max_response_bytes: usize,
         max_batch_queries: usize,
-        retain_rows: bool,
+        format: ResponseFormat,
     ) -> Result<BatchResponse, ExecuteError> {
         if queries.len() > max_batch_queries {
             return Err(ExecuteError::BatchTooLarge);
@@ -265,12 +268,16 @@ impl QueryExecutor {
 
         let tx = builder.start().await?;
         let mut results = Vec::with_capacity(queries.len());
-        // Build `{"results":[...]}` from per-query Neon JSON fragments (no
-        // intermediate size-only serialise + no final clone of all results).
+        // Build `{"results":[...]}` from per-query protocol JSON fragments.
+        // Encode + size-validate the full envelope before commit so transactional
+        // batches never commit work that cannot be returned.
         let mut json = Vec::with_capacity(64);
         json.extend_from_slice(br#"{"results":["#);
         for (qi, (q, stmt)) in queries.iter().zip(prepared.iter()).enumerate() {
-            let array_mode = q.array_mode.unwrap_or(default_array_mode);
+            let array_mode = match format {
+                ResponseFormat::Native => false,
+                ResponseFormat::Neon => q.array_mode.unwrap_or(default_array_mode),
+            };
             let params = q.pg_params();
             let remaining = max_response_bytes.saturating_sub(json.len().saturating_add(2));
             if remaining == 0 {
@@ -289,7 +296,8 @@ impl QueryExecutor {
                 array_mode,
                 raw_text_output,
                 remaining,
-                retain_rows,
+                false,
+                format,
             )
             .await
             {
@@ -297,7 +305,7 @@ impl QueryExecutor {
                     if qi > 0 {
                         json.push(b',');
                     }
-                    json.extend_from_slice(&encoded.neon_json);
+                    json.extend_from_slice(&encoded.json);
                     if json.len().saturating_add(2) > max_response_bytes {
                         if let Err(rb) = tx.rollback().await {
                             debug!(error = %rb, "rollback after batch size limit");
@@ -318,13 +326,18 @@ impl QueryExecutor {
                 }
             }
         }
+        json.extend_from_slice(b"]}");
+        if json.len() > max_response_bytes {
+            if let Err(rb) = tx.rollback().await {
+                debug!(error = %rb, "rollback after batch size limit");
+            } else {
+                client.clear_needs_rollback();
+            }
+            return Err(ExecuteError::ResponseTooLarge);
+        }
         tx.commit().await?;
         // Transaction closed cleanly — recycle does not need another ROLLBACK.
         client.clear_needs_rollback();
-        json.extend_from_slice(b"]}");
-        if json.len() > max_response_bytes {
-            return Err(ExecuteError::ResponseTooLarge);
-        }
         Ok(BatchResponse { results, json })
     }
 
@@ -337,7 +350,7 @@ impl QueryExecutor {
         raw_text_output: bool,
         max_response_bytes: usize,
         max_batch_queries: usize,
-        retain_rows: bool,
+        format: ResponseFormat,
         deadline: Duration,
         tls: &UpstreamTls,
     ) -> Result<BatchResponse, ExecuteError> {
@@ -350,7 +363,7 @@ impl QueryExecutor {
             raw_text_output,
             max_response_bytes,
             max_batch_queries,
-            retain_rows,
+            format,
         );
         match tokio::time::timeout(deadline, fut).await {
             Ok(r) => r,
@@ -442,6 +455,7 @@ async fn run_query_cached(
     raw_text_output: bool,
     max_response_bytes: usize,
     retain_rows: bool,
+    format: ResponseFormat,
 ) -> Result<crate::row::EncodedQuery, ExecuteError> {
     let stmt = client.prepare_cached(query).await?;
     run_prepared_on(
@@ -453,6 +467,7 @@ async fn run_query_cached(
         raw_text_output,
         max_response_bytes,
         retain_rows,
+        format,
     )
     .await
 }
@@ -467,6 +482,7 @@ async fn run_prepared_on<C: GenericQuery>(
     raw_text_output: bool,
     max_response_bytes: usize,
     retain_rows: bool,
+    format: ResponseFormat,
 ) -> Result<crate::row::EncodedQuery, ExecuteError> {
     // Borrow parameter text — no second owned String buffer for Bind.
     let owned: Vec<AnyTextParam<'_>> = params.iter().map(|p| AnyTextParam(p.as_deref())).collect();
@@ -484,6 +500,7 @@ async fn run_prepared_on<C: GenericQuery>(
             raw_text_output,
             max_response_bytes,
             retain_rows,
+            format,
         )
         .map_err(|e| match e.as_str() {
             "response too large" => ExecuteError::ResponseTooLarge,
@@ -501,6 +518,7 @@ async fn run_prepared_on<C: GenericQuery>(
         raw_text_output,
         max_response_bytes,
         retain_rows,
+        format,
     )
     .await
     .map_err(|e| match e {

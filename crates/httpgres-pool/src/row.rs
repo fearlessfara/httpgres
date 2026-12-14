@@ -5,6 +5,15 @@ use tokio_postgres::types::{FromSql, Kind, Type, WrongType};
 use tokio_postgres::{Column, Row};
 use uuid::Uuid;
 
+/// Wire response shape selected before execute — one final encoding pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResponseFormat {
+    /// Neon `/sql` envelope: fields, rows, command, rowCount, rowAsArray.
+    Neon,
+    /// Native `/v1/query` envelope: rows (objects), rowCount, command, fields.
+    Native,
+}
+
 pub fn result_from_rows(
     columns: &[Column],
     rows: &[Row],
@@ -20,14 +29,15 @@ pub fn result_from_rows(
         raw_text_output,
         usize::MAX,
         true,
+        ResponseFormat::Neon,
     )?
     .result)
 }
 
-/// Query result plus Neon-shaped JSON written in a single pass (exact size).
+/// Query result plus protocol-specific JSON written in a single pass.
 pub struct EncodedQuery {
     pub result: NeonQueryResult,
-    pub neon_json: Vec<u8>,
+    pub json: Vec<u8>,
 }
 
 /// Encode rows into a Neon JSON document while enforcing `max_response_bytes`
@@ -48,11 +58,12 @@ pub fn result_from_rows_bounded(
         raw_text_output,
         max_response_bytes,
         true,
+        ResponseFormat::Neon,
     )?
     .result)
 }
 
-/// Single-pass Neon JSON encode + structured result (from an in-memory slice).
+/// Single-pass protocol JSON encode + structured result (from an in-memory slice).
 pub fn result_from_rows_encoded(
     columns: &[Column],
     rows: &[Row],
@@ -61,13 +72,15 @@ pub fn result_from_rows_encoded(
     raw_text_output: bool,
     max_response_bytes: usize,
     retain_rows: bool,
+    format: ResponseFormat,
 ) -> Result<EncodedQuery, String> {
-    let mut enc = NeonRowEncoder::begin(
+    let mut enc = FormatRowEncoder::begin(
         columns,
         array_mode,
         raw_text_output,
         max_response_bytes,
         retain_rows,
+        format,
     )?;
     for row in rows {
         enc.push_row(row)?;
@@ -94,7 +107,7 @@ impl From<String> for StreamEncodeError {
     }
 }
 
-/// Encode Neon JSON incrementally from a PostgreSQL row stream (no `Vec<Row>`).
+/// Encode protocol JSON incrementally from a PostgreSQL row stream (no `Vec<Row>`).
 pub async fn encode_from_row_stream<S>(
     columns: &[Column],
     stream: S,
@@ -103,6 +116,7 @@ pub async fn encode_from_row_stream<S>(
     raw_text_output: bool,
     max_response_bytes: usize,
     retain_rows: bool,
+    format: ResponseFormat,
 ) -> Result<EncodedQuery, StreamEncodeError>
 where
     S: futures_util::Stream<Item = Result<Row, tokio_postgres::Error>>,
@@ -111,12 +125,13 @@ where
     use std::pin::pin;
 
     let mut stream = pin!(stream);
-    let mut enc = NeonRowEncoder::begin(
+    let mut enc = FormatRowEncoder::begin(
         columns,
         array_mode,
         raw_text_output,
         max_response_bytes,
         retain_rows,
+        format,
     )?;
     while let Some(item) = stream.as_mut().next().await {
         let row = item.map_err(StreamEncodeError::Db)?;
@@ -156,7 +171,7 @@ pub(crate) fn command_tag_for_query(query: &str, n: u64) -> String {
     }
 }
 
-struct NeonRowEncoder {
+struct FormatRowEncoder {
     fields: Vec<NeonField>,
     columns_len: usize,
     // Column metadata needed per row (borrowed names/types via indices on each Row).
@@ -166,18 +181,20 @@ struct NeonRowEncoder {
     raw_text_output: bool,
     max_response_bytes: usize,
     retain_rows: bool,
+    format: ResponseFormat,
     buf: Vec<u8>,
     out_rows: Vec<Value>,
     rows_seen: u64,
 }
 
-impl NeonRowEncoder {
+impl FormatRowEncoder {
     fn begin(
         columns: &[Column],
         array_mode: bool,
         raw_text_output: bool,
         max_response_bytes: usize,
         retain_rows: bool,
+        format: ResponseFormat,
     ) -> Result<Self, String> {
         let fields: Vec<NeonField> = columns
             .iter()
@@ -195,22 +212,35 @@ impl NeonRowEncoder {
         let col_types: Vec<Type> = columns.iter().map(|c| c.type_().clone()).collect();
 
         let mut buf = Vec::with_capacity(256);
-        buf.extend_from_slice(br#"{"fields":"#);
-        serde_json::to_writer(&mut buf, &fields).map_err(|e| e.to_string())?;
-        if buf.len() > max_response_bytes {
-            return Err("response too large".into());
+        match format {
+            ResponseFormat::Neon => {
+                buf.extend_from_slice(br#"{"fields":"#);
+                serde_json::to_writer(&mut buf, &fields).map_err(|e| e.to_string())?;
+                if buf.len() > max_response_bytes {
+                    return Err("response too large".into());
+                }
+                buf.extend_from_slice(br#","rows":["#);
+            }
+            ResponseFormat::Native => {
+                // Native envelope leads with rows; fields are written at finish.
+                buf.extend_from_slice(br#"{"rows":["#);
+            }
         }
-        buf.extend_from_slice(br#","rows":["#);
 
         Ok(Self {
             fields,
             columns_len: columns.len(),
             col_names,
             col_types,
-            array_mode,
+            // Native wire format always uses object rows.
+            array_mode: match format {
+                ResponseFormat::Native => false,
+                ResponseFormat::Neon => array_mode,
+            },
             raw_text_output,
             max_response_bytes,
             retain_rows,
+            format,
             buf,
             out_rows: Vec::new(),
             rows_seen: 0,
@@ -250,17 +280,33 @@ impl NeonRowEncoder {
         row_count: Option<i64>,
     ) -> Result<EncodedQuery, String> {
         use std::io::Write;
-        self.buf.extend_from_slice(br#"],"command":"#);
-        serde_json::to_writer(&mut self.buf, &command).map_err(|e| e.to_string())?;
-        self.buf.extend_from_slice(br#","rowCount":"#);
-        match row_count {
-            Some(n) => write!(&mut self.buf, "{n}").map_err(|e| e.to_string())?,
-            None => self.buf.extend_from_slice(b"null"),
+        match self.format {
+            ResponseFormat::Neon => {
+                self.buf.extend_from_slice(br#"],"command":"#);
+                serde_json::to_writer(&mut self.buf, &command).map_err(|e| e.to_string())?;
+                self.buf.extend_from_slice(br#","rowCount":"#);
+                match row_count {
+                    Some(n) => write!(&mut self.buf, "{n}").map_err(|e| e.to_string())?,
+                    None => self.buf.extend_from_slice(b"null"),
+                }
+                self.buf.extend_from_slice(br#","rowAsArray":"#);
+                self.buf
+                    .extend_from_slice(if self.array_mode { b"true" } else { b"false" });
+                self.buf.push(b'}');
+            }
+            ResponseFormat::Native => {
+                self.buf.extend_from_slice(br#"],"rowCount":"#);
+                match row_count {
+                    Some(n) => write!(&mut self.buf, "{n}").map_err(|e| e.to_string())?,
+                    None => self.buf.extend_from_slice(b"null"),
+                }
+                self.buf.extend_from_slice(br#","command":"#);
+                serde_json::to_writer(&mut self.buf, &command).map_err(|e| e.to_string())?;
+                self.buf.extend_from_slice(br#","fields":"#);
+                serde_json::to_writer(&mut self.buf, &self.fields).map_err(|e| e.to_string())?;
+                self.buf.push(b'}');
+            }
         }
-        self.buf.extend_from_slice(br#","rowAsArray":"#);
-        self.buf
-            .extend_from_slice(if self.array_mode { b"true" } else { b"false" });
-        self.buf.push(b'}');
         if self.buf.len() > self.max_response_bytes {
             return Err("response too large".into());
         }
@@ -272,7 +318,7 @@ impl NeonRowEncoder {
                 row_count,
                 row_as_array: self.array_mode,
             },
-            neon_json: self.buf,
+            json: self.buf,
         })
     }
 }
