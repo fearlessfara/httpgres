@@ -32,11 +32,38 @@ echo "==> host fingerprint"
 cp "$RUN_DIR/host.txt" "$OUT_DIR/performance-host.txt"
 
 echo "==> checking Postgres at ${PG_HOST}:${PG_PORT}"
-PGPASSWORD="${HTTPGRES_BENCH_PASSWORD:-password_a}" psql \
-  -h "$PG_HOST" -p "$PG_PORT" \
-  -U "${HTTPGRES_BENCH_USER:-httpgres_a}" \
-  -d "${HTTPGRES_BENCH_DB:-db_a}" \
-  -c 'SELECT 1' >/dev/null
+pg_ok=0
+if command -v psql >/dev/null 2>&1; then
+  if PGPASSWORD="${HTTPGRES_BENCH_PASSWORD:-password_a}" psql \
+    -h "$PG_HOST" -p "$PG_PORT" \
+    -U "${HTTPGRES_BENCH_USER:-httpgres_a}" \
+    -d "${HTTPGRES_BENCH_DB:-db_a}" \
+    -c 'SELECT 1' >/dev/null; then
+    pg_ok=1
+  fi
+elif command -v docker >/dev/null 2>&1; then
+  # Lab without host psql: probe via the compose Postgres container when present.
+  if docker compose exec -T postgres pg_isready -U postgres >/dev/null 2>&1; then
+    pg_ok=1
+  fi
+fi
+if [[ "$pg_ok" != "1" ]]; then
+  # Last resort: TCP accept on the port (does not validate credentials).
+  if python3 - "$PG_HOST" "$PG_PORT" <<'PY'
+import socket, sys
+host, port = sys.argv[1], int(sys.argv[2])
+s = socket.create_connection((host, port), timeout=3)
+s.close()
+PY
+  then
+    echo "==> Postgres TCP open (no psql; credential check deferred to harness)"
+    pg_ok=1
+  fi
+fi
+if [[ "$pg_ok" != "1" ]]; then
+  echo "ERROR: Postgres not reachable at ${PG_HOST}:${PG_PORT}" >&2
+  exit 1
+fi
 
 GW_PID=""
 cleanup() {
