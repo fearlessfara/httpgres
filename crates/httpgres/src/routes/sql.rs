@@ -13,8 +13,13 @@ use httpgres_protocol::{
 };
 use tracing::{info, info_span, warn, Instrument};
 
+use crate::api_key::ApiScope;
+use crate::audit::{self, AuditOutcome};
 use crate::auth_limit::AuthCheck;
 use crate::client_addr::ClientAddr;
+use crate::security::{
+    apply_credential_pepper, auth_busy_response, check_rate_limit, require_api_key, with_no_store,
+};
 use crate::state::AppState;
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -47,58 +52,110 @@ async fn handle_sql_inner(
     let started = Instant::now();
     metrics::counter!("httpgres_requests_total", "endpoint" => "sql").increment(1);
 
+    if let Err(resp) = require_api_key(&state, &headers, ApiScope::Sql) {
+        audit::auth_event(
+            state.audit_log,
+            "/sql",
+            &client.ip,
+            "",
+            AuditOutcome::Rejected,
+            "api_key",
+        );
+        return resp;
+    }
+
     if body.len() > state.max_request_bytes {
-        return json_error(
+        return with_no_store(json_error(
             StatusCode::PAYLOAD_TOO_LARGE,
             "request body too large",
             None,
-        );
+        ));
     }
 
     let conn_header = headers
         .get(neon_header_names::CONNECTION_STRING)
         .and_then(|v| v.to_str().ok());
     let Some(conn_str) = conn_header else {
-        return json_error(
+        return with_no_store(json_error(
             StatusCode::BAD_REQUEST,
             "missing Neon-Connection-String header",
             Some("28000"),
-        );
+        ));
     };
 
-    let creds = match parse_connection_string(conn_str) {
+    let mut creds = match parse_connection_string(conn_str) {
         Ok(c) => c,
         Err(e) => {
             // Never echo the connection string (contains password).
             warn!(error = %e, client_ip = %client.ip, "invalid connection string");
-            return json_error(
+            return with_no_store(json_error(
                 StatusCode::BAD_REQUEST,
                 "invalid connection string",
                 Some("28000"),
-            );
+            ));
         }
     };
+    apply_credential_pepper(&mut creds, &state);
+
+    if let Err(resp) = check_rate_limit(&state, &client.ip, Some(&creds.username)) {
+        audit::sql_event(
+            state.audit_log,
+            audit::SqlAudit {
+                endpoint: "/sql",
+                client_ip: &client.ip,
+                username: &creds.username,
+                database: &creds.database,
+                outcome: AuditOutcome::RateLimited,
+                duration_ms: started.elapsed().as_millis() as u64,
+                error_code: Some("54000"),
+            },
+        );
+        return resp;
+    }
 
     match state.auth_limiter.check(&client.ip, &creds.username) {
         AuthCheck::Allow => {}
         AuthCheck::Locked { retry_after_secs } => {
-            return locked_response(retry_after_secs);
+            audit::auth_event(
+                state.audit_log,
+                "/sql",
+                &client.ip,
+                &creds.username,
+                AuditOutcome::AuthLocked,
+                "lockout",
+            );
+            return with_no_store(locked_response(retry_after_secs));
         }
     }
 
     let neon_headers = match NeonHeaders::from_header_map(&headers) {
         Ok(h) => h,
-        Err(e) => return json_error(StatusCode::BAD_REQUEST, &e, None),
+        Err(e) => return with_no_store(json_error(StatusCode::BAD_REQUEST, &e, None)),
     };
 
     let payload: NeonPayload = match serde_json::from_slice(&body) {
         Ok(p) => p,
         Err(e) => {
-            return json_error(
+            return with_no_store(json_error(
                 StatusCode::BAD_REQUEST,
                 &format!("invalid JSON body: {e}"),
                 None,
+            ));
+        }
+    };
+
+    let _auth_permit = match state.auth_concurrency.try_acquire() {
+        Some(p) => p,
+        None => {
+            audit::auth_event(
+                state.audit_log,
+                "/sql",
+                &client.ip,
+                &creds.username,
+                AuditOutcome::Rejected,
+                "auth_concurrency",
             );
+            return auth_busy_response();
         }
     };
 
@@ -115,13 +172,34 @@ async fn handle_sql_inner(
                     .auth_limiter
                     .record_failure(&client.ip, &creds.username);
                 if let AuthCheck::Locked { retry_after_secs } = check {
-                    return locked_response(retry_after_secs);
+                    audit::auth_event(
+                        state.audit_log,
+                        "/sql",
+                        &client.ip,
+                        &creds.username,
+                        AuditOutcome::AuthLocked,
+                        "lockout",
+                    );
+                    return with_no_store(locked_response(retry_after_secs));
                 }
             }
             let err = ExecuteError::from(e);
-            return neon_err_response(err);
+            audit::sql_event(
+                state.audit_log,
+                audit::SqlAudit {
+                    endpoint: "/sql",
+                    client_ip: &client.ip,
+                    username: &creds.username,
+                    database: &creds.database,
+                    outcome: AuditOutcome::Error,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    error_code: err.to_neon_error().1.code.as_deref(),
+                },
+            );
+            return with_no_store(neon_err_response(err));
         }
     };
+    drop(_auth_permit);
 
     let deadline = state.pools.config().statement_timeout;
     let tls = state.pools.upstream().tls.clone();
@@ -179,9 +257,37 @@ async fn handle_sql_inner(
                 duration_ms = elapsed.as_millis() as u64,
                 "sql ok"
             );
-            (StatusCode::OK, [("content-type", "application/json")], body).into_response()
+            audit::sql_event(
+                state.audit_log,
+                audit::SqlAudit {
+                    endpoint: "/sql",
+                    client_ip: &client.ip,
+                    username: &creds.username,
+                    database: &creds.database,
+                    outcome: AuditOutcome::Ok,
+                    duration_ms: elapsed.as_millis() as u64,
+                    error_code: None,
+                },
+            );
+            with_no_store(
+                (StatusCode::OK, [("content-type", "application/json")], body).into_response(),
+            )
         }
-        Err(err) => neon_err_response(err),
+        Err(err) => {
+            audit::sql_event(
+                state.audit_log,
+                audit::SqlAudit {
+                    endpoint: "/sql",
+                    client_ip: &client.ip,
+                    username: &creds.username,
+                    database: &creds.database,
+                    outcome: AuditOutcome::Error,
+                    duration_ms: elapsed.as_millis() as u64,
+                    error_code: err.to_neon_error().1.code.as_deref(),
+                },
+            );
+            with_no_store(neon_err_response(err))
+        }
     }
 }
 

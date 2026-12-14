@@ -175,6 +175,57 @@ pub struct ServeArgs {
     /// Optional OTLP HTTP endpoint for OpenTelemetry traces (e.g. http://127.0.0.1:4318).
     #[arg(long, env = "HTTPGRES_OTEL_ENDPOINT")]
     pub otel_endpoint: Option<String>,
+
+    /// Global request rate limit (requests per window). `0` disables.
+    #[arg(long, env = "HTTPGRES_RATE_LIMIT_GLOBAL_RPS", default_value_t = 0)]
+    pub rate_limit_global_rps: u32,
+
+    /// Per-client-IP request rate limit. `0` disables.
+    #[arg(long, env = "HTTPGRES_RATE_LIMIT_PER_IP_RPS", default_value_t = 0)]
+    pub rate_limit_per_ip_rps: u32,
+
+    /// Per-Postgres-username request rate limit. `0` disables.
+    #[arg(
+        long,
+        env = "HTTPGRES_RATE_LIMIT_PER_IDENTITY_RPS",
+        default_value_t = 0
+    )]
+    pub rate_limit_per_identity_rps: u32,
+
+    /// Rate-limit window in milliseconds.
+    #[arg(long, env = "HTTPGRES_RATE_LIMIT_WINDOW_MS", default_value_t = 1_000)]
+    pub rate_limit_window_ms: u64,
+
+    /// Max concurrent Postgres authentication / first-connect attempts.
+    #[arg(long, env = "HTTPGRES_AUTH_MAX_CONCURRENT", default_value_t = 32)]
+    pub auth_max_concurrent: usize,
+
+    /// Optional gateway API keys: `key:scope,scope;key2:admin` (scopes: sql, metrics, ws, admin).
+    /// When set, SQL/metrics/WS require a matching bearer / `X-Api-Key`. Postgres remains authz SoT.
+    #[arg(long, env = "HTTPGRES_API_KEYS", default_value = "")]
+    pub api_keys: String,
+
+    /// Comma-separated CIDRs of trusted reverse proxies. When set with
+    /// `--trust-forwarded-headers`, only peers in these CIDRs may supply XFF / X-Real-IP.
+    #[arg(long, env = "HTTPGRES_TRUSTED_PROXY_CIDRS", default_value = "")]
+    pub trusted_proxy_cidrs: String,
+
+    /// Comma-separated WebSocket `Origin` allowlist (e.g. `https://app.example`). Empty = allow all.
+    #[arg(long, env = "HTTPGRES_WS_ALLOWED_ORIGINS", default_value = "")]
+    pub ws_allowed_origins: String,
+
+    /// Optional pepper for keyed credential identity digests (pool keys). Hex or raw string.
+    #[arg(long, env = "HTTPGRES_CREDENTIAL_PEPPER")]
+    pub credential_pepper: Option<String>,
+
+    /// Optional separate listen address for `/metrics` (and `/health`/`/ready`). When set,
+    /// `/metrics` is removed from the main listener.
+    #[arg(long, env = "HTTPGRES_MGMT_LISTEN_ADDR")]
+    pub mgmt_listen_addr: Option<String>,
+
+    /// Emit structured audit log events (no SQL params / credentials).
+    #[arg(long, env = "HTTPGRES_AUDIT_LOG", default_value_t = true)]
+    pub audit_log: bool,
 }
 
 /// Back-compat alias used by library / tests.
@@ -308,6 +359,17 @@ mod tests {
             auth_lockout_secs: 60,
             auth_tracker_max_keys: 10_000,
             otel_endpoint: None,
+            rate_limit_global_rps: 0,
+            rate_limit_per_ip_rps: 0,
+            rate_limit_per_identity_rps: 0,
+            rate_limit_window_ms: 1_000,
+            auth_max_concurrent: 32,
+            api_keys: String::new(),
+            trusted_proxy_cidrs: String::new(),
+            ws_allowed_origins: String::new(),
+            credential_pepper: None,
+            mgmt_listen_addr: None,
+            audit_log: true,
         }
     }
 

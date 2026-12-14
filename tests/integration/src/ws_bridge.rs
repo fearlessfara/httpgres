@@ -47,6 +47,17 @@ fn test_args() -> Args {
         auth_lockout_secs: 60,
         auth_tracker_max_keys: 10_000,
         otel_endpoint: None,
+        rate_limit_global_rps: 0,
+        rate_limit_per_ip_rps: 0,
+        rate_limit_per_identity_rps: 0,
+        rate_limit_window_ms: 1_000,
+        auth_max_concurrent: 32,
+        api_keys: String::new(),
+        trusted_proxy_cidrs: String::new(),
+        ws_allowed_origins: String::new(),
+        credential_pepper: None,
+        mgmt_listen_addr: None,
+        audit_log: true,
     }
 }
 
@@ -191,6 +202,34 @@ async fn websocket_session_limit_enforced() {
     assert!(
         matches!(result, Err(_) | Ok(Err(_))),
         "second WS session should be rejected when at limit"
+    );
+}
+
+#[tokio::test]
+async fn websocket_origin_allowlist_rejects() {
+    let _ = httpgres::metrics::install_prometheus();
+    let mut args = test_args();
+    args.ws_allowed_origins = "https://app.example".into();
+    let (port, _h, _state) = spawn_server_with(args).await;
+
+    let url = format!("ws://127.0.0.1:{port}/v2");
+    let req = tokio_tungstenite::tungstenite::http::Request::builder()
+        .uri(&url)
+        .header("Host", format!("127.0.0.1:{port}"))
+        .header("Connection", "Upgrade")
+        .header("Upgrade", "websocket")
+        .header("Sec-WebSocket-Version", "13")
+        .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("Origin", "https://evil.example")
+        .body(())
+        .unwrap();
+    let err = tokio_tungstenite::connect_async(req)
+        .await
+        .expect_err("evil origin must be rejected");
+    let msg = format!("{err:?}");
+    assert!(
+        msg.contains("403") || msg.contains("Forbidden") || msg.contains("HTTP"),
+        "unexpected error: {msg}"
     );
 }
 

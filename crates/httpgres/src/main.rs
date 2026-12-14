@@ -28,9 +28,18 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
     app::spawn_idle_cleanup(Arc::clone(&state));
     let router = app::router(Arc::clone(&state));
 
+    let mgmt_addr = match args.mgmt_listen_addr.as_deref() {
+        Some(s) => Some(
+            s.parse::<SocketAddr>()
+                .map_err(|e| anyhow::anyhow!("invalid HTTPGRES_MGMT_LISTEN_ADDR {s}: {e}"))?,
+        ),
+        None => None,
+    };
+
     info!(
         %addr,
         ?tls_mode,
+        ?mgmt_addr,
         upstream = %format!("{}:{}", args.upstream_host, args.upstream_port),
         max_request_bytes = args.max_request_bytes,
         max_response_bytes = args.max_response_bytes,
@@ -45,6 +54,23 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
             shutdown_signal().await;
             info!("shutdown signal received");
             handle.graceful_shutdown(Some(Duration::from_secs(5)));
+        });
+    }
+
+    if let Some(mgmt) = mgmt_addr {
+        let mgmt_state = Arc::clone(&state);
+        let mgmt_handle = handle.clone();
+        tokio::spawn(async move {
+            let make_svc =
+                app::mgmt_router(mgmt_state).into_make_service_with_connect_info::<SocketAddr>();
+            info!(%mgmt, "management listener (health/ready/metrics)");
+            if let Err(e) = axum_server::bind(mgmt)
+                .handle(mgmt_handle)
+                .serve(make_svc)
+                .await
+            {
+                tracing::error!(error = %e, "management listener failed");
+            }
         });
     }
 

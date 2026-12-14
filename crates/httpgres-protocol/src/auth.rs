@@ -3,6 +3,7 @@ use blake3::Hasher;
 use percent_encoding::percent_decode_str;
 use thiserror::Error;
 use url::Url;
+use zeroize::Zeroize;
 
 /// Opaque credential identity derived from a password without retaining plaintext.
 ///
@@ -13,6 +14,22 @@ pub struct CredentialIdentity([u8; 32]);
 
 impl CredentialIdentity {
     pub fn from_password(password: &str) -> Self {
+        Self::from_password_with_pepper(password, None)
+    }
+
+    /// Derive identity with an optional deployment pepper (keyed blake3).
+    /// When `pepper` is `None` or empty, falls back to the unkeyed v1 digest
+    /// for back-compat with existing pool keys.
+    pub fn from_password_with_pepper(password: &str, pepper: Option<&[u8]>) -> Self {
+        if let Some(pepper) = pepper {
+            if !pepper.is_empty() {
+                let key = blake3::derive_key("httpgres-credential-pepper-v1", pepper);
+                let mut hasher = Hasher::new_keyed(&key);
+                hasher.update(b"httpgres-credential-v1:");
+                hasher.update(password.as_bytes());
+                return Self(*hasher.finalize().as_bytes());
+            }
+        }
         let mut hasher = Hasher::new();
         hasher.update(b"httpgres-credential-v1:");
         hasher.update(password.as_bytes());
@@ -37,6 +54,19 @@ pub struct ParsedCredentials {
     pub password: String,
     pub database: String,
     pub identity: CredentialIdentity,
+}
+
+impl ParsedCredentials {
+    /// Recompute [`CredentialIdentity`] with a deployment pepper.
+    pub fn rekey_identity(&mut self, pepper: Option<&[u8]>) {
+        self.identity = CredentialIdentity::from_password_with_pepper(&self.password, pepper);
+    }
+}
+
+impl Drop for ParsedCredentials {
+    fn drop(&mut self) {
+        self.password.zeroize();
+    }
 }
 
 impl std::fmt::Debug for ParsedCredentials {
@@ -181,5 +211,37 @@ mod tests {
         assert!(dbg.contains("alice"));
         assert!(dbg.contains("***"));
         assert!(!dbg.contains("s3cret"));
+    }
+
+    #[test]
+    fn pepper_changes_identity() {
+        let a = CredentialIdentity::from_password("s3cret");
+        let b = CredentialIdentity::from_password_with_pepper("s3cret", Some(b"pepper"));
+        let c = CredentialIdentity::from_password_with_pepper("s3cret", Some(b"pepper"));
+        assert_ne!(a, b);
+        assert_eq!(b, c);
+    }
+
+    #[test]
+    fn fuzzish_percent_encoded_roundtrip() {
+        // Adversarial / fuzz-style inputs for connection-string parsing.
+        let cases = [
+            "postgresql://u%00:p@db.example/db",
+            "postgresql://user:p%00ass@db.example/db",
+            "postgresql://user:pass@db.example/%2e%2e",
+            "postgresql://user:pass@db.example/db?sslmode=require",
+            "postgresql://user:p%2Ass@db.example/my%20db",
+            "postgres://a:b@h/d",
+            "a:b@h/d",
+        ];
+        for c in cases {
+            let _ = parse_connection_string(c);
+        }
+        // Valid with exotic percent encoding still yields consistent identity.
+        let c = parse_connection_string("postgresql://u%73er:p%61ss@db.example/d%62").unwrap();
+        assert_eq!(c.username, "user");
+        assert_eq!(c.password, "pass");
+        assert_eq!(c.database, "db");
+        assert_eq!(c.identity, CredentialIdentity::from_password("pass"));
     }
 }

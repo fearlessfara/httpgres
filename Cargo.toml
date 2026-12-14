@@ -68,3 +68,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 percent-encoding = "2"
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
+ipnet = "2"
+zeroize = { version = "1", features = ["std"] }
+subtle = "2"

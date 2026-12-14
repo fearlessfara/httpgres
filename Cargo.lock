@@ -960,6 +960,7 @@ dependencies = [
  "anyhow",
  "axum",
  "axum-server",
+ "blake3",
  "bytes",
  "clap",
  "futures-util",
@@ -967,6 +968,7 @@ dependencies = [
  "httpgres-bridge",
  "httpgres-pool",
  "httpgres-protocol",
+ "ipnet",
  "metrics",
  "metrics-exporter-prometheus",
  "opentelemetry",
@@ -974,6 +976,7 @@ dependencies = [
  "opentelemetry_sdk",
  "serde",
  "serde_json",
+ "subtle",
  "tokio",
  "tower",
  "tower-http",
@@ -981,6 +984,7 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1044,6 +1048,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-postgres",
+ "tokio-tungstenite 0.26.2",
 ]
 
 [[package]]
@@ -1081,6 +1086,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "url",
+ "zeroize",
 ]
 
 [[package]]

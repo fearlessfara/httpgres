@@ -14,8 +14,13 @@ use httpgres_protocol::{
 };
 use tracing::{info_span, Instrument};
 
+use crate::api_key::ApiScope;
+use crate::audit::{self, AuditOutcome};
 use crate::auth_limit::AuthCheck;
 use crate::client_addr::ClientAddr;
+use crate::security::{
+    apply_credential_pepper, auth_busy_response, check_rate_limit, require_api_key, with_no_store,
+};
 use crate::state::AppState;
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -48,45 +53,87 @@ async fn handle_query_inner(
     let started = Instant::now();
     metrics::counter!("httpgres_requests_total", "endpoint" => "v1_query").increment(1);
 
-    if body.len() > state.max_request_bytes {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            axum::Json(serde_json::json!({"message":"request body too large"})),
-        )
-            .into_response();
+    if let Err(resp) = require_api_key(&state, &headers, ApiScope::Sql) {
+        audit::auth_event(
+            state.audit_log,
+            "/v1/query",
+            &client.ip,
+            "",
+            AuditOutcome::Rejected,
+            "api_key",
+        );
+        return resp;
     }
 
-    let creds = match credentials_from_headers(&headers) {
+    if body.len() > state.max_request_bytes {
+        return with_no_store(
+            (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                axum::Json(serde_json::json!({"message":"request body too large"})),
+            )
+                .into_response(),
+        );
+    }
+
+    let mut creds = match credentials_from_headers(&headers) {
         Ok(c) => c,
         Err(msg) => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                axum::Json(serde_json::json!({"message": msg, "code": "28000"})),
-            )
-                .into_response();
+            return with_no_store(
+                (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(serde_json::json!({"message": msg, "code": "28000"})),
+                )
+                    .into_response(),
+            );
         }
     };
+    apply_credential_pepper(&mut creds, &state);
+
+    if let Err(resp) = check_rate_limit(&state, &client.ip, Some(&creds.username)) {
+        audit::sql_event(
+            state.audit_log,
+            audit::SqlAudit {
+                endpoint: "/v1/query",
+                client_ip: &client.ip,
+                username: &creds.username,
+                database: &creds.database,
+                outcome: AuditOutcome::RateLimited,
+                duration_ms: started.elapsed().as_millis() as u64,
+                error_code: Some("54000"),
+            },
+        );
+        return resp;
+    }
 
     match state.auth_limiter.check(&client.ip, &creds.username) {
         AuthCheck::Allow => {}
         AuthCheck::Locked { retry_after_secs } => {
-            return locked_response(retry_after_secs);
+            audit::auth_event(
+                state.audit_log,
+                "/v1/query",
+                &client.ip,
+                &creds.username,
+                AuditOutcome::AuthLocked,
+                "lockout",
+            );
+            return with_no_store(locked_response(retry_after_secs));
         }
     }
 
     let req: NativeQueryRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
         Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                axum::Json(serde_json::json!({"message": format!("invalid JSON: {e}")})),
-            )
-                .into_response();
+            return with_no_store(
+                (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(serde_json::json!({"message": format!("invalid JSON: {e}")})),
+                )
+                    .into_response(),
+            );
         }
     };
 
     // Optional database override from body.
-    let mut creds = creds;
     if let Some(db) = req.database.clone() {
         creds.database = db;
     }
@@ -94,13 +141,30 @@ async fn handle_query_inner(
     let isolation = match req.isolation() {
         Some(Ok(level)) => Some(level),
         Some(Err(e)) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                axum::Json(serde_json::json!({"message": e})),
-            )
-                .into_response();
+            return with_no_store(
+                (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(serde_json::json!({"message": e})),
+                )
+                    .into_response(),
+            );
         }
         None => None,
+    };
+
+    let _auth_permit = match state.auth_concurrency.try_acquire() {
+        Some(p) => p,
+        None => {
+            audit::auth_event(
+                state.audit_log,
+                "/v1/query",
+                &client.ip,
+                &creds.username,
+                AuditOutcome::Rejected,
+                "auth_concurrency",
+            );
+            return auth_busy_response();
+        }
     };
 
     let mut pg = match state.pools.acquire(&creds).await {
@@ -116,12 +180,25 @@ async fn handle_query_inner(
                     .auth_limiter
                     .record_failure(&client.ip, &creds.username);
                 if let AuthCheck::Locked { retry_after_secs } = check {
-                    return locked_response(retry_after_secs);
+                    return with_no_store(locked_response(retry_after_secs));
                 }
             }
-            return neon_like(ExecuteError::from(e));
+            audit::sql_event(
+                state.audit_log,
+                audit::SqlAudit {
+                    endpoint: "/v1/query",
+                    client_ip: &client.ip,
+                    username: &creds.username,
+                    database: &creds.database,
+                    outcome: AuditOutcome::Error,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    error_code: None,
+                },
+            );
+            return with_no_store(neon_like(ExecuteError::from(e)));
         }
     };
+    drop(_auth_permit);
 
     let deadline = state.pools.config().statement_timeout;
     let tls = state.pools.upstream().tls.clone();
@@ -186,11 +263,13 @@ async fn handle_query_inner(
             })
         })
     } else {
-        return (
-            StatusCode::BAD_REQUEST,
-            axum::Json(serde_json::json!({"message":"query or queries required"})),
-        )
-            .into_response();
+        return with_no_store(
+            (
+                StatusCode::BAD_REQUEST,
+                axum::Json(serde_json::json!({"message":"query or queries required"})),
+            )
+                .into_response(),
+        );
     };
     cancel_guard.disarm();
 
@@ -198,8 +277,36 @@ async fn handle_query_inner(
         .record(started.elapsed().as_secs_f64());
 
     match result {
-        Ok(value) => (StatusCode::OK, axum::Json(value)).into_response(),
-        Err(err) => neon_like(err),
+        Ok(value) => {
+            audit::sql_event(
+                state.audit_log,
+                audit::SqlAudit {
+                    endpoint: "/v1/query",
+                    client_ip: &client.ip,
+                    username: &creds.username,
+                    database: &creds.database,
+                    outcome: AuditOutcome::Ok,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    error_code: None,
+                },
+            );
+            with_no_store((StatusCode::OK, axum::Json(value)).into_response())
+        }
+        Err(err) => {
+            audit::sql_event(
+                state.audit_log,
+                audit::SqlAudit {
+                    endpoint: "/v1/query",
+                    client_ip: &client.ip,
+                    username: &creds.username,
+                    database: &creds.database,
+                    outcome: AuditOutcome::Error,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    error_code: None,
+                },
+            );
+            with_no_store(neon_like(err))
+        }
     }
 }
 
@@ -259,6 +366,14 @@ fn credentials_from_headers(headers: &HeaderMap) -> Result<ParsedCredentials, &'
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .ok_or("missing Authorization")?;
+
+    // When gateway API keys use Bearer, Postgres creds must come from the
+    // connection-string header — don't treat Bearer as Basic.
+    if auth.to_ascii_lowercase().starts_with("bearer ") {
+        return Err(
+            "missing X-HTTPgres-Connection-String (Bearer is reserved for gateway API keys)",
+        );
+    }
 
     let (username, password) = parse_basic_auth(auth).map_err(|_| "invalid basic auth")?;
     let database = headers
