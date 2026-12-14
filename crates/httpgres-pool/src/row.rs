@@ -79,6 +79,34 @@ pub fn result_from_rows_encoded(
     retain_rows: bool,
     format: ResponseFormat,
 ) -> Result<EncodedQuery, String> {
+    let mut json = Vec::new();
+    let result = result_from_rows_encoded_into(
+        columns,
+        rows,
+        command_tag,
+        array_mode,
+        raw_text_output,
+        max_response_bytes,
+        retain_rows,
+        format,
+        &mut json,
+    )?;
+    Ok(EncodedQuery { result, json })
+}
+
+/// Like [`result_from_rows_encoded`] but appends JSON directly into `out`.
+#[allow(clippy::too_many_arguments)]
+pub fn result_from_rows_encoded_into(
+    columns: &[Column],
+    rows: &[Row],
+    command_tag: &str,
+    array_mode: bool,
+    raw_text_output: bool,
+    max_response_bytes: usize,
+    retain_rows: bool,
+    format: ResponseFormat,
+    out: &mut Vec<u8>,
+) -> Result<NeonQueryResult, String> {
     let mut enc = FormatRowEncoder::begin(
         columns,
         array_mode,
@@ -86,11 +114,11 @@ pub fn result_from_rows_encoded(
         max_response_bytes,
         retain_rows,
         format,
+        out,
     )?;
     for row in rows {
         enc.push_row(row)?;
     }
-    // Prefer the provided command tag (includes verb); fall back to counted tag.
     let (command, row_count) = parse_command_tag(command_tag);
     enc.finish_with_command(command, row_count)
 }
@@ -154,6 +182,36 @@ pub async fn encode_from_row_stream_with_plan<S>(
 where
     S: futures_util::Stream<Item = Result<Row, tokio_postgres::Error>>,
 {
+    let mut json = Vec::new();
+    let result = encode_from_row_stream_with_plan_into(
+        plan,
+        stream,
+        array_mode,
+        raw_text_output,
+        max_response_bytes,
+        retain_rows,
+        format,
+        &mut json,
+    )
+    .await?;
+    Ok(EncodedQuery { result, json })
+}
+
+/// Append protocol JSON for a row stream directly into `out` (no intermediate fragment).
+#[allow(clippy::too_many_arguments)]
+pub async fn encode_from_row_stream_with_plan_into<S>(
+    plan: &RowEncodePlan,
+    stream: S,
+    array_mode: bool,
+    raw_text_output: bool,
+    max_response_bytes: usize,
+    retain_rows: bool,
+    format: ResponseFormat,
+    out: &mut Vec<u8>,
+) -> Result<NeonQueryResult, StreamEncodeError>
+where
+    S: futures_util::Stream<Item = Result<Row, tokio_postgres::Error>>,
+{
     use futures_util::StreamExt;
     use std::pin::pin;
 
@@ -165,11 +223,63 @@ where
         max_response_bytes,
         retain_rows,
         format,
+        out,
     )?;
     while let Some(item) = stream.as_mut().next().await {
         let row = item.map_err(StreamEncodeError::Db)?;
         if let Err(e) = enc.push_row(&row) {
             // Drain remaining rows so the connection stays usable for pooling.
+            while let Some(next) = stream.as_mut().next().await {
+                let _ = next;
+            }
+            return Err(e.into());
+        }
+    }
+    let n = enc.row_count();
+    let tag = command_tag_for_verb(&enc.command_verb, n);
+    let (command, row_count) = parse_command_tag(&tag);
+    enc.finish_with_command(command, row_count)
+        .map_err(StreamEncodeError::from)
+}
+
+/// Encode a stream that already yielded its first row (typed oneshot path).
+#[allow(clippy::too_many_arguments)]
+pub async fn encode_from_row_stream_with_leading_into<S>(
+    plan: &RowEncodePlan,
+    first: Row,
+    stream: S,
+    array_mode: bool,
+    raw_text_output: bool,
+    max_response_bytes: usize,
+    retain_rows: bool,
+    format: ResponseFormat,
+    out: &mut Vec<u8>,
+) -> Result<NeonQueryResult, StreamEncodeError>
+where
+    S: futures_util::Stream<Item = Result<Row, tokio_postgres::Error>>,
+{
+    use futures_util::StreamExt;
+    use std::pin::pin;
+
+    let mut stream = pin!(stream);
+    let mut enc = FormatRowEncoder::begin_with_plan(
+        plan,
+        array_mode,
+        raw_text_output,
+        max_response_bytes,
+        retain_rows,
+        format,
+        out,
+    )?;
+    if let Err(e) = enc.push_row(&first) {
+        while let Some(next) = stream.as_mut().next().await {
+            let _ = next;
+        }
+        return Err(e.into());
+    }
+    while let Some(item) = stream.as_mut().next().await {
+        let row = item.map_err(StreamEncodeError::Db)?;
+        if let Err(e) = enc.push_row(&row) {
             while let Some(next) = stream.as_mut().next().await {
                 let _ = next;
             }
@@ -364,7 +474,7 @@ fn escape_json_object_key(name: &str) -> Box<[u8]> {
     buf.into_boxed_slice()
 }
 
-fn command_verb_from_sql(sql: &str) -> String {
+pub(crate) fn command_verb_from_sql(sql: &str) -> String {
     let trimmed = sql.trim_start().trim_start_matches('(');
     trimmed
         .split_whitespace()
@@ -374,7 +484,23 @@ fn command_verb_from_sql(sql: &str) -> String {
         .to_ascii_uppercase()
 }
 
-struct FormatRowEncoder {
+/// True when an empty result set may still need column/field metadata.
+///
+/// Used by the typed oneshot path: `RowStream` does not expose Describe
+/// columns, so a 0-row SELECT / `RETURNING` needs an ephemeral prepare for
+/// field metadata (prepare does not re-execute the statement).
+pub(crate) fn sql_needs_result_columns(sql: &str) -> bool {
+    let verb = command_verb_from_sql(sql);
+    match verb.as_str() {
+        "SELECT" | "WITH" | "VALUES" | "TABLE" | "SHOW" | "EXPLAIN" => true,
+        "INSERT" | "UPDATE" | "DELETE" | "MERGE" => {
+            sql.to_ascii_uppercase().contains("RETURNING")
+        }
+        _ => false,
+    }
+}
+
+struct FormatRowEncoder<'a> {
     fields: Vec<NeonField>,
     columns: Vec<ColumnEncoder>,
     fields_json: Box<[u8]>,
@@ -384,12 +510,12 @@ struct FormatRowEncoder {
     max_response_bytes: usize,
     retain_rows: bool,
     format: ResponseFormat,
-    buf: Vec<u8>,
+    buf: &'a mut Vec<u8>,
     out_rows: Vec<Value>,
     rows_seen: u64,
 }
 
-impl FormatRowEncoder {
+impl<'a> FormatRowEncoder<'a> {
     fn begin(
         columns: &[Column],
         array_mode: bool,
@@ -397,6 +523,7 @@ impl FormatRowEncoder {
         max_response_bytes: usize,
         retain_rows: bool,
         format: ResponseFormat,
+        buf: &'a mut Vec<u8>,
     ) -> Result<Self, String> {
         Self::begin_with_plan(
             &RowEncodePlan::from_columns(columns, "SELECT"),
@@ -405,6 +532,7 @@ impl FormatRowEncoder {
             max_response_bytes,
             retain_rows,
             format,
+            buf,
         )
     }
 
@@ -415,11 +543,12 @@ impl FormatRowEncoder {
         max_response_bytes: usize,
         retain_rows: bool,
         format: ResponseFormat,
+        buf: &'a mut Vec<u8>,
     ) -> Result<Self, String> {
-        let cap = 256usize.saturating_add(plan.estimated_row_size);
-        let mut buf = Vec::with_capacity(cap);
+        let need = 256usize.saturating_add(plan.estimated_row_size);
+        buf.reserve(need);
         {
-            let mut w = BoundedWrite::new(&mut buf, max_response_bytes);
+            let mut w = BoundedWrite::new(buf, max_response_bytes);
             match format {
                 ResponseFormat::Neon => {
                     w.write_all(br#"{"fields":"#).map_err(map_bounded_io)?;
@@ -476,13 +605,13 @@ impl FormatRowEncoder {
                 self.raw_text_output,
             )?;
             {
-                let mut w = BoundedWrite::new(&mut self.buf, self.max_response_bytes);
+                let mut w = BoundedWrite::new(self.buf, self.max_response_bytes);
                 serde_json::to_writer(&mut w, &encoded).map_err(map_json_write)?;
             }
             self.out_rows.push(encoded);
         } else {
             // Direct PG→JSON into the response buffer (no serde_json::Value row).
-            let mut w = BoundedWrite::new(&mut self.buf, self.max_response_bytes);
+            let mut w = BoundedWrite::new(self.buf, self.max_response_bytes);
             write_row_direct(
                 &mut w,
                 row,
@@ -496,12 +625,12 @@ impl FormatRowEncoder {
     }
 
     fn finish_with_command(
-        mut self,
+        self,
         command: String,
         row_count: Option<i64>,
-    ) -> Result<EncodedQuery, String> {
+    ) -> Result<NeonQueryResult, String> {
         {
-            let mut w = BoundedWrite::new(&mut self.buf, self.max_response_bytes);
+            let mut w = BoundedWrite::new(self.buf, self.max_response_bytes);
             match self.format {
                 ResponseFormat::Neon => {
                     w.write_all(br#"],"command":"#).map_err(map_bounded_io)?;
@@ -530,15 +659,12 @@ impl FormatRowEncoder {
                 }
             }
         }
-        Ok(EncodedQuery {
-            result: NeonQueryResult {
-                fields: self.fields,
-                rows: self.out_rows,
-                command,
-                row_count,
-                row_as_array: self.array_mode,
-            },
-            json: self.buf,
+        Ok(NeonQueryResult {
+            fields: self.fields,
+            rows: self.out_rows,
+            command,
+            row_count,
+            row_as_array: self.array_mode,
         })
     }
 }

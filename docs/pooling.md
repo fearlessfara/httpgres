@@ -22,6 +22,8 @@ Details: [ADR 0003](adr/0003-identity-isolated-pooling.md).
 | `HTTPGRES_IDLE_CLEANUP_INTERVAL_SECS` | `15` | Background cleanup + empty-pool eviction |
 | `HTTPGRES_REVALIDATE_INTERVAL_SECS` | `300` | Credential revalidation interval (revocation) |
 | `HTTPGRES_MAX_BATCH_QUERIES` | `100` | Max statements per HTTP batch |
+| `HTTPGRES_TYPED_ONESHOT` | `false` | Experimental: uncached one-shots via `query_typed` (no cache insert) |
+| `HTTPGRES_BATCH_EXEC_PIPELINE_DEPTH` | `1` | In-flight batch executes per connection (`1` = sequential; max 32) |
 | `HTTPGRES_STATEMENT_TIMEOUT_MS` | `30000` | Session + gateway-enforced query deadline |
 | `HTTPGRES_UPSTREAM_SSLMODE` | `disable` | `disable` / `require` / `verify-ca` / `verify-full` |
 | `HTTPGRES_UPSTREAM_SSLROOTCERT` | — | PEM CA bundle for verify-ca / verify-full |

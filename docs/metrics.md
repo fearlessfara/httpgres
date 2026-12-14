@@ -208,6 +208,22 @@ Rate limit hits. Labels: `scope` = `global` \| `ip` \| `identity`.
 
 Query cancel. Labels: `reason` = `deadline` \| `client` \| `drop`. Use `deadline` as the closest “query timeout” signal.
 
+### `httpgres_query_execution_strategy_total`
+
+PostgreSQL execution strategy selected on the hot path. Labels: `strategy` =
+
+| Value | Meaning |
+|-------|---------|
+| `cached_prepared` | Statement cache hit; Bind+Execute only |
+| `uncached_prepared` | Cache miss; Parse/Describe then execute (default) |
+| `typed_single_roundtrip` | Experimental `HTTPGRES_TYPED_ONESHOT`; `query_typed` Parse+Bind+Describe+Execute+Sync without cache insert |
+| `batch_sequential` | Batch with `HTTPGRES_BATCH_EXEC_PIPELINE_DEPTH=1` (default) |
+| `batch_pipelined` | Batch with pipeline depth &gt; 1 |
+
+### `httpgres_batch_size` / `httpgres_batch_queries_total`
+
+Batch request size histogram and per-query counter (recorded when a batch starts).
+
 ### `httpgres_idle_cleanup_total`
 
 Idle pool cleanup removals. No labels.
@@ -242,7 +258,6 @@ These appear in the Phase 11 dashboard wishlist but have **no** series today:
 
 - Connecting / recycling in-flight gauges
 - Dedicated pool acquire-timeout counter (timeouts surface as request errors / client failures; waiters via `httpgres_pool_waiting_requests`)
-- Batch size distribution histogram
 - Process CPU / RSS (use node/cAdvisor exporters if needed)
 
 ---

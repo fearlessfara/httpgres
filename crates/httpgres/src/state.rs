@@ -65,6 +65,8 @@ impl AppState {
             max_cached_statements: 64,
             max_pending_acquires_per_pool: args.max_pending_acquires_per_pool,
             max_pending_acquires_global: args.max_pending_acquires_global,
+            typed_oneshot: args.typed_oneshot,
+            batch_exec_pipeline_depth: args.batch_exec_pipeline_depth.clamp(1, 32),
         };
         // Unified physical upstream budget for HTTP pools + WebSocket pins.
         let budget = ConnectionBudget::new(args.max_connections);

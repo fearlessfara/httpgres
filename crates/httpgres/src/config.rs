@@ -266,6 +266,17 @@ pub struct ServeArgs {
     /// Log when response encoding exceeds this threshold in µs (`0` = off).
     #[arg(long, env = "HTTPGRES_SLOW_ENCODE_US", default_value_t = 0)]
     pub slow_encode_us: u64,
+
+    /// Experimental: uncached one-shot queries use tokio-postgres `query_typed`
+    /// (single Parse+Bind+Describe+Execute+Sync) and skip statement-cache insert.
+    /// Cached hits remain on the prepared path. Default off.
+    #[arg(long, env = "HTTPGRES_TYPED_ONESHOT", default_value_t = false)]
+    pub typed_oneshot: bool,
+
+    /// Max in-flight statement executes per HTTP batch on one connection.
+    /// `1` = sequential (default); higher values pipeline Bind+Execute (max 32).
+    #[arg(long, env = "HTTPGRES_BATCH_EXEC_PIPELINE_DEPTH", default_value_t = 1)]
+    pub batch_exec_pipeline_depth: usize,
 }
 
 /// Back-compat alias used by library / tests.
@@ -419,6 +430,8 @@ mod tests {
             slow_pool_us: 0,
             slow_gateway_us: 0,
             slow_encode_us: 0,
+            typed_oneshot: false,
+            batch_exec_pipeline_depth: 1,
         }
     }
 

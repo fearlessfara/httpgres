@@ -67,6 +67,8 @@ fn test_args() -> Args {
         slow_pool_us: 0,
         slow_gateway_us: 0,
         slow_encode_us: 0,
+        typed_oneshot: false,
+        batch_exec_pipeline_depth: 1,
     }
 }
 

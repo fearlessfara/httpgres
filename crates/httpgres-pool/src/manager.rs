@@ -54,6 +54,14 @@ pub struct PoolConfig {
     pub max_pending_acquires_per_pool: usize,
     /// Max pending acquire waiters process-wide (`0` = unlimited).
     pub max_pending_acquires_global: usize,
+    /// Experimental: uncached one-shots use `query_typed` (single Parse+Bind+
+    /// Describe+Execute+Sync exchange) and skip statement-cache insertion.
+    /// Cached hits still use the prepared path. Default off.
+    pub typed_oneshot: bool,
+    /// Max in-flight statement executes per batch on one connection.
+    /// `1` = sequential (safe default); higher values pipeline Bind+Execute.
+    /// Clamped to `1..=32` at use sites.
+    pub batch_exec_pipeline_depth: usize,
 }
 
 impl Default for PoolConfig {
@@ -70,6 +78,8 @@ impl Default for PoolConfig {
             max_cached_statements: 64,
             max_pending_acquires_per_pool: 0,
             max_pending_acquires_global: 0,
+            typed_oneshot: false,
+            batch_exec_pipeline_depth: 1,
         }
     }
 }
@@ -175,6 +185,32 @@ impl PooledClient {
         self.needs_rollback = false;
     }
 
+    /// Cache lookup without preparing. Touches LRU on hit.
+    pub fn get_cached_stmt(&mut self, sql: &str) -> Option<CachedStmt> {
+        let hit = self.stmts.get(sql);
+        if hit.is_some() {
+            metrics::counter!("httpgres_stmt_cache_total", "result" => "hit").increment(1);
+        }
+        hit
+    }
+
+    /// Prepare without inserting into the per-connection LRU.
+    ///
+    /// Dropping the returned [`CachedStmt`] closes the server-side statement.
+    /// Used for metadata-only fallback after typed oneshot empty results.
+    pub async fn prepare_ephemeral(&mut self, sql: &str) -> Result<CachedStmt, PoolError> {
+        let may_dirty = sql_may_dirty_session(sql);
+        let prepare_started = Instant::now();
+        let stmt = self
+            .client()
+            .prepare(sql)
+            .await
+            .map_err(PoolError::Postgres)?;
+        metrics::histogram!("httpgres_statement_prepare_duration_seconds")
+            .record(prepare_started.elapsed().as_secs_f64());
+        Ok(CachedStmt::new(stmt, may_dirty, sql))
+    }
+
     /// Prepare with a per-connection LRU cache (survives light recycle).
     /// Returns statement handle, dirty classification, and row encode plan.
     pub async fn prepare_cached(&mut self, sql: &str) -> Result<CachedStmt, PoolError> {
@@ -205,6 +241,14 @@ impl PooledClient {
         }
         metrics::gauge!("httpgres_stmt_cache_plan_bytes").set(self.stmts.plan_bytes() as f64);
         Ok(entry)
+    }
+
+    pub fn typed_oneshot_enabled(&self) -> bool {
+        self.manager.config.typed_oneshot
+    }
+
+    pub fn batch_exec_pipeline_depth(&self) -> usize {
+        crate::execute::clamp_batch_pipeline_depth(self.manager.config.batch_exec_pipeline_depth)
     }
 
     /// Resolve many SQL strings: cache hits first, then bounded pipelined
@@ -526,74 +570,73 @@ impl PoolManager {
         self.maybe_revalidate(&pool, creds).await?;
 
         let deadline = Instant::now() + self.inner.config.acquire_timeout;
-        loop {
-            // Fairness: when waiters are already queued, new arrivals must join
-            // the FIFO wait path instead of stealing idle / creating connections.
-            if !pool.idle_wait.has_waiters() {
-                // Prefer idle first — idle connections already hold permits.
-                if let Some(pooled) = self.try_take_idle(&pool).await {
-                    return Ok(pooled);
-                }
 
-                // Try to open a new physical connection without blocking.
-                if let Some(pooled) = self.try_connect_new(&pool).await? {
-                    return Ok(pooled);
-                }
+        // Fairness: when waiters are already queued, new arrivals must join
+        // the FIFO wait path instead of stealing idle / creating connections.
+        if !pool.idle_wait.has_waiters() {
+            // Prefer idle first — idle connections already hold permits.
+            if let Some(pooled) = self.try_take_idle(&pool).await {
+                return Ok(pooled);
             }
 
+            // Try to open a new physical connection without blocking.
+            if let Some(pooled) = self.try_connect_new(&pool).await? {
+                return Ok(pooled);
+            }
+        }
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            metrics::counter!("httpgres_pool_acquire_timeouts_total").increment(1);
+            return Err(PoolError::AcquireTimeout);
+        }
+
+        // Bounded admission before entering the wait path.
+        let _admission = AdmissionGuard::try_enter(&self.inner, &pool)?;
+        let _waiting = WaitingGuard::enter(&self.inner);
+        let mut wait_guard = pool.idle_wait.begin_wait();
+        let wait_started = Instant::now();
+
+        // Stay in one WaitGuard session across notify wakeups so cancel
+        // relay and waiter accounting stay correct.
+        loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 metrics::counter!("httpgres_pool_acquire_timeouts_total").increment(1);
                 return Err(PoolError::AcquireTimeout);
             }
 
-            // Bounded admission before entering the wait path.
-            let _admission = AdmissionGuard::try_enter(&self.inner, &pool)?;
-            let _waiting = WaitingGuard::enter(&self.inner);
-            let mut wait_guard = pool.idle_wait.begin_wait();
-            let wait_started = Instant::now();
+            // Race-free: register Notified interest BEFORE the final idle
+            // / connect check so a return between check and await wakes us.
+            let mut notified = pin!(pool.idle_wait.notified());
+            let _ = notified.as_mut().enable();
 
-            // Stay in one WaitGuard session across notify wakeups so cancel
-            // relay and waiter accounting stay correct.
-            loop {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    metrics::counter!("httpgres_pool_acquire_timeouts_total").increment(1);
-                    return Err(PoolError::AcquireTimeout);
-                }
-
-                // Race-free: register Notified interest BEFORE the final idle
-                // / connect check so a return between check and await wakes us.
-                let mut notified = pin!(pool.idle_wait.notified());
-                let _ = notified.as_mut().enable();
-
-                if let Some(pooled) = self.try_take_idle(&pool).await {
+            if let Some(pooled) = self.try_take_idle(&pool).await {
+                wait_guard.mark_acquired();
+                metrics::histogram!("httpgres_pool_wait_duration_seconds")
+                    .record(wait_started.elapsed().as_secs_f64());
+                return Ok(pooled);
+            }
+            match self.try_connect_new(&pool).await {
+                Ok(Some(pooled)) => {
                     wait_guard.mark_acquired();
                     metrics::histogram!("httpgres_pool_wait_duration_seconds")
                         .record(wait_started.elapsed().as_secs_f64());
                     return Ok(pooled);
                 }
-                match self.try_connect_new(&pool).await {
-                    Ok(Some(pooled)) => {
-                        wait_guard.mark_acquired();
-                        metrics::histogram!("httpgres_pool_wait_duration_seconds")
-                            .record(wait_started.elapsed().as_secs_f64());
-                        return Ok(pooled);
-                    }
-                    Ok(None) => {}
-                    Err(e) => return Err(e),
-                }
+                Ok(None) => {}
+                Err(e) => return Err(e),
+            }
 
-                match tokio::time::timeout(remaining, notified.as_mut()).await {
-                    Ok(()) => {
-                        metrics::histogram!("httpgres_pool_wait_duration_seconds")
-                            .record(wait_started.elapsed().as_secs_f64());
-                        continue;
-                    }
-                    Err(_) => {
-                        metrics::counter!("httpgres_pool_acquire_timeouts_total").increment(1);
-                        return Err(PoolError::AcquireTimeout);
-                    }
+            match tokio::time::timeout(remaining, notified.as_mut()).await {
+                Ok(()) => {
+                    metrics::histogram!("httpgres_pool_wait_duration_seconds")
+                        .record(wait_started.elapsed().as_secs_f64());
+                    continue;
+                }
+                Err(_) => {
+                    metrics::counter!("httpgres_pool_acquire_timeouts_total").increment(1);
+                    return Err(PoolError::AcquireTimeout);
                 }
             }
         }

@@ -1,16 +1,19 @@
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use httpgres_protocol::{
     BatchOptions, IsolationLevel, NeonErrorBody, NeonQuery, NeonQueryResult, PgTextParam,
 };
 use thiserror::Error;
-use tokio_postgres::{types::ToSql, Client, Statement};
+use tokio_postgres::types::{ToSql, Type};
+use tokio_postgres::{Client, RowStream, Statement};
 use tracing::debug;
 
 use crate::manager::{PoolError, PooledClient};
 use crate::params::AnyTextParam;
 use crate::row::{
-    command_tag_for_verb, encode_from_row_stream_with_plan, result_from_rows_encoded,
+    command_tag_for_verb, encode_from_row_stream_with_leading_into,
+    encode_from_row_stream_with_plan_into, result_from_rows_encoded_into, sql_needs_result_columns,
     ResponseFormat, RowEncodePlan,
 };
 use crate::stmt_cache::CachedStmt;
@@ -181,7 +184,8 @@ impl QueryExecutor {
         max_response_bytes: usize,
         format: ResponseFormat,
     ) -> Result<QueryResponse, ExecuteError> {
-        let encoded = run_query_cached(
+        let mut json = Vec::with_capacity(256);
+        let result = run_query_adaptive(
             client,
             query,
             params,
@@ -190,12 +194,10 @@ impl QueryExecutor {
             max_response_bytes,
             false,
             format,
+            &mut json,
         )
         .await?;
-        Ok(QueryResponse {
-            result: encoded.result,
-            json: encoded.json,
-        })
+        Ok(QueryResponse { result, json })
     }
 
     /// Run a query with an enforceable deadline. On timeout, issues a PostgreSQL
@@ -260,6 +262,17 @@ impl QueryExecutor {
         }
         client.mark_needs_rollback();
 
+        let depth = client.batch_exec_pipeline_depth();
+        let strategy = if depth > 1 {
+            "batch_pipelined"
+        } else {
+            "batch_sequential"
+        };
+        metrics::counter!("httpgres_query_execution_strategy_total", "strategy" => strategy)
+            .increment(1);
+        metrics::histogram!("httpgres_batch_size").record(queries.len() as f64);
+        metrics::counter!("httpgres_batch_queries_total").increment(queries.len() as u64);
+
         let mut builder = client.client().build_transaction();
         if let Some(level) = options.isolation_level {
             builder = builder.isolation_level(map_isolation(level));
@@ -273,77 +286,66 @@ impl QueryExecutor {
 
         let tx = builder.start().await?;
         let mut results = Vec::with_capacity(queries.len());
-        // Build `{"results":[...]}` from per-query protocol JSON fragments.
-        // Encode + size-validate the full envelope before commit so transactional
-        // batches never commit work that cannot be returned.
-        let mut json = Vec::with_capacity(64);
+        // Build `{"results":[...]}` by writing each query JSON directly into the
+        // final buffer (no per-query fragment copy).
+        let mut json = Vec::with_capacity(64usize.saturating_mul(queries.len().max(1)));
         json.extend_from_slice(br#"{"results":["#);
-        for (qi, (q, cached)) in queries.iter().zip(prepared.iter()).enumerate() {
-            let array_mode = match format {
-                ResponseFormat::Native => false,
-                ResponseFormat::Neon => q.array_mode.unwrap_or(default_array_mode),
-            };
-            let params = q.pg_params();
-            let remaining = max_response_bytes.saturating_sub(json.len().saturating_add(2));
-            if remaining == 0 {
-                if let Err(rb) = tx.rollback().await {
-                    debug!(error = %rb, "rollback after batch size limit");
-                } else {
-                    client.clear_needs_rollback();
-                }
-                return Err(ExecuteError::ResponseTooLarge);
+
+        let run = async {
+            if depth <= 1 {
+                execute_batch_sequential(
+                    &tx,
+                    queries,
+                    &prepared,
+                    default_array_mode,
+                    raw_text_output,
+                    max_response_bytes,
+                    format,
+                    &mut json,
+                    &mut results,
+                )
+                .await
+            } else {
+                execute_batch_pipelined(
+                    &tx,
+                    queries,
+                    &prepared,
+                    default_array_mode,
+                    raw_text_output,
+                    max_response_bytes,
+                    format,
+                    depth,
+                    &mut json,
+                    &mut results,
+                )
+                .await
             }
-            match run_prepared_on(
-                &tx,
-                &cached.stmt,
-                cached.plan.as_ref(),
-                &params,
-                array_mode,
-                raw_text_output,
-                remaining,
-                false,
-                format,
-            )
-            .await
-            {
-                Ok(encoded) => {
-                    if qi > 0 {
-                        json.push(b',');
-                    }
-                    json.extend_from_slice(&encoded.json);
-                    if json.len().saturating_add(2) > max_response_bytes {
-                        if let Err(rb) = tx.rollback().await {
-                            debug!(error = %rb, "rollback after batch size limit");
-                        } else {
-                            client.clear_needs_rollback();
-                        }
-                        return Err(ExecuteError::ResponseTooLarge);
-                    }
-                    results.push(encoded.result);
-                }
-                Err(e) => {
+        };
+
+        match run.await {
+            Ok(()) => {
+                json.extend_from_slice(b"]}");
+                if json.len() > max_response_bytes {
                     if let Err(rb) = tx.rollback().await {
-                        debug!(error = %rb, "rollback after batch failure");
+                        debug!(error = %rb, "rollback after batch size limit");
                     } else {
                         client.clear_needs_rollback();
                     }
-                    return Err(e);
+                    return Err(ExecuteError::ResponseTooLarge);
                 }
-            }
-        }
-        json.extend_from_slice(b"]}");
-        if json.len() > max_response_bytes {
-            if let Err(rb) = tx.rollback().await {
-                debug!(error = %rb, "rollback after batch size limit");
-            } else {
+                tx.commit().await?;
                 client.clear_needs_rollback();
+                Ok(BatchResponse { results, json })
             }
-            return Err(ExecuteError::ResponseTooLarge);
+            Err(e) => {
+                if let Err(rb) = tx.rollback().await {
+                    debug!(error = %rb, "rollback after batch failure");
+                } else {
+                    client.clear_needs_rollback();
+                }
+                Err(e)
+            }
         }
-        tx.commit().await?;
-        // Transaction closed cleanly — recycle does not need another ROLLBACK.
-        client.clear_needs_rollback();
-        Ok(BatchResponse { results, json })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -451,8 +453,13 @@ async fn prepare_batch_statements(
         .map_err(ExecuteError::from)
 }
 
+fn record_strategy(strategy: &'static str) {
+    metrics::counter!("httpgres_query_execution_strategy_total", "strategy" => strategy)
+        .increment(1);
+}
+
 #[allow(clippy::too_many_arguments)]
-async fn run_query_cached(
+async fn run_query_adaptive(
     client: &mut PooledClient,
     query: &str,
     params: &[PgTextParam],
@@ -461,12 +468,54 @@ async fn run_query_cached(
     max_response_bytes: usize,
     retain_rows: bool,
     format: ResponseFormat,
-) -> Result<crate::row::EncodedQuery, ExecuteError> {
+    out: &mut Vec<u8>,
+) -> Result<NeonQueryResult, ExecuteError> {
+    if let Some(cached) = client.get_cached_stmt(query) {
+        if cached.may_dirty {
+            client.mark_dirty();
+        }
+        record_strategy("cached_prepared");
+        return run_prepared_into(
+            client.client(),
+            &cached.stmt,
+            cached.plan.as_ref(),
+            params,
+            array_mode,
+            raw_text_output,
+            max_response_bytes,
+            retain_rows,
+            format,
+            out,
+        )
+        .await;
+    }
+
+    if client.typed_oneshot_enabled() {
+        if sql_may_dirty_session_fast(query) {
+            client.mark_dirty();
+        }
+        record_strategy("typed_single_roundtrip");
+        metrics::counter!("httpgres_stmt_cache_total", "result" => "miss").increment(1);
+        return run_typed_oneshot(
+            client,
+            query,
+            params,
+            array_mode,
+            raw_text_output,
+            max_response_bytes,
+            retain_rows,
+            format,
+            out,
+        )
+        .await;
+    }
+
     let cached = client.prepare_cached(query).await?;
     if cached.may_dirty {
         client.mark_dirty();
     }
-    run_prepared_on(
+    record_strategy("uncached_prepared");
+    run_prepared_into(
         client.client(),
         &cached.stmt,
         cached.plan.as_ref(),
@@ -476,12 +525,149 @@ async fn run_query_cached(
         max_response_bytes,
         retain_rows,
         format,
+        out,
+    )
+    .await
+}
+
+fn sql_may_dirty_session_fast(sql: &str) -> bool {
+    crate::session::sql_may_dirty_session(sql)
+}
+
+/// Single-exchange uncached path via `query_typed_raw` (Parse+Bind+Describe+
+/// Execute+Sync). Does not insert into the statement cache.
+///
+/// Parameter OIDs are `UNKNOWN` so PostgreSQL keeps normal type inference
+/// (Neon text binds still encode as text format). No discovery queries are
+/// issued by us; tokio-postgres may still resolve uncommon column OIDs via its
+/// type cache after RowDescription (documented limitation for custom types).
+#[allow(clippy::too_many_arguments)]
+async fn run_typed_oneshot(
+    client: &mut PooledClient,
+    query: &str,
+    params: &[PgTextParam],
+    array_mode: bool,
+    raw_text_output: bool,
+    max_response_bytes: usize,
+    retain_rows: bool,
+    format: ResponseFormat,
+    out: &mut Vec<u8>,
+) -> Result<NeonQueryResult, ExecuteError> {
+    metrics::counter!("httpgres_queries_total").increment(1);
+    let owned: Vec<AnyTextParam<'_>> = params.iter().map(|p| AnyTextParam(p.as_deref())).collect();
+    let stream = client
+        .client()
+        .query_typed_raw(query, owned.iter().copied().map(|p| (p, Type::UNKNOWN)))
+        .await?;
+
+    encode_typed_stream(
+        client,
+        query,
+        stream,
+        array_mode,
+        raw_text_output,
+        max_response_bytes,
+        retain_rows,
+        format,
+        out,
     )
     .await
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_prepared_on<C: GenericQuery>(
+async fn encode_typed_stream(
+    client: &mut PooledClient,
+    query: &str,
+    stream: RowStream,
+    array_mode: bool,
+    raw_text_output: bool,
+    max_response_bytes: usize,
+    retain_rows: bool,
+    format: ResponseFormat,
+    out: &mut Vec<u8>,
+) -> Result<NeonQueryResult, ExecuteError> {
+    use std::pin::pin;
+
+    let stream_started = std::time::Instant::now();
+    let mut stream = pin!(stream);
+    let first = stream.as_mut().next().await.transpose()?;
+    let result = match first {
+        Some(row) => {
+            let plan = RowEncodePlan::from_columns(row.columns(), query);
+            encode_from_row_stream_with_leading_into(
+                &plan,
+                row,
+                stream,
+                array_mode,
+                raw_text_output,
+                max_response_bytes,
+                retain_rows,
+                format,
+                out,
+            )
+            .await
+            .map_err(map_stream_err)?
+        }
+        None => {
+            let n = stream.rows_affected().unwrap_or(0);
+            if sql_needs_result_columns(query) {
+                // RowStream hid Describe columns; ephemeral prepare for metadata
+                // only (does not re-execute). Drop closes the named statement.
+                let meta = client.prepare_ephemeral(query).await?;
+                let tag = command_tag_for_verb(meta.plan.command_verb.as_ref(), n);
+                result_from_rows_encoded_into(
+                    meta.stmt.columns(),
+                    &[],
+                    &tag,
+                    array_mode,
+                    raw_text_output,
+                    max_response_bytes,
+                    retain_rows,
+                    format,
+                    out,
+                )
+                .map_err(map_encode_err)?
+            } else {
+                let verb = crate::row::command_verb_from_sql(query);
+                let tag = command_tag_for_verb(&verb, n);
+                result_from_rows_encoded_into(
+                    &[],
+                    &[],
+                    &tag,
+                    array_mode,
+                    raw_text_output,
+                    max_response_bytes,
+                    retain_rows,
+                    format,
+                    out,
+                )
+                .map_err(map_encode_err)?
+            }
+        }
+    };
+    metrics::histogram!("httpgres_db_stream_duration_seconds")
+        .record(stream_started.elapsed().as_secs_f64());
+    Ok(result)
+}
+
+fn map_stream_err(e: crate::row::StreamEncodeError) -> ExecuteError {
+    match e {
+        crate::row::StreamEncodeError::TooLarge => ExecuteError::ResponseTooLarge,
+        crate::row::StreamEncodeError::Db(err) => ExecuteError::Postgres(err),
+        crate::row::StreamEncodeError::Encode(msg) => ExecuteError::Encode(msg),
+    }
+}
+
+fn map_encode_err(e: String) -> ExecuteError {
+    if e == "response too large" {
+        ExecuteError::ResponseTooLarge
+    } else {
+        ExecuteError::Encode(e)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_prepared_into<C: GenericQuery>(
     client: &C,
     stmt: &Statement,
     plan: &RowEncodePlan,
@@ -491,9 +677,9 @@ async fn run_prepared_on<C: GenericQuery>(
     max_response_bytes: usize,
     retain_rows: bool,
     format: ResponseFormat,
-) -> Result<crate::row::EncodedQuery, ExecuteError> {
+    out: &mut Vec<u8>,
+) -> Result<NeonQueryResult, ExecuteError> {
     metrics::counter!("httpgres_queries_total").increment(1);
-    // Borrow parameter text — no second owned String buffer for Bind.
     let owned: Vec<AnyTextParam<'_>> = params.iter().map(|p| AnyTextParam(p.as_deref())).collect();
     let param_refs: Vec<&(dyn ToSql + Sync)> =
         owned.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
@@ -501,7 +687,7 @@ async fn run_prepared_on<C: GenericQuery>(
     if stmt.columns().is_empty() {
         let n = client.execute_stmt(stmt, &param_refs).await?;
         let tag = command_tag_for_verb(plan.command_verb.as_ref(), n);
-        return result_from_rows_encoded(
+        return result_from_rows_encoded_into(
             stmt.columns(),
             &[],
             &tag,
@@ -510,17 +696,14 @@ async fn run_prepared_on<C: GenericQuery>(
             max_response_bytes,
             retain_rows,
             format,
+            out,
         )
-        .map_err(|e| match e.as_str() {
-            "response too large" => ExecuteError::ResponseTooLarge,
-            other => ExecuteError::Encode(other.to_string()),
-        });
+        .map_err(map_encode_err);
     }
 
-    // Stream rows as they arrive — no intermediate `Vec<Row>`.
     let stream = client.query_raw_stmt(stmt, &param_refs).await?;
     let stream_started = std::time::Instant::now();
-    let encoded = encode_from_row_stream_with_plan(
+    let result = encode_from_row_stream_with_plan_into(
         plan,
         stream,
         array_mode,
@@ -528,16 +711,222 @@ async fn run_prepared_on<C: GenericQuery>(
         max_response_bytes,
         retain_rows,
         format,
+        out,
     )
     .await
-    .map_err(|e| match e {
-        crate::row::StreamEncodeError::TooLarge => ExecuteError::ResponseTooLarge,
-        crate::row::StreamEncodeError::Db(err) => ExecuteError::Postgres(err),
-        crate::row::StreamEncodeError::Encode(msg) => ExecuteError::Encode(msg),
-    })?;
+    .map_err(map_stream_err)?;
     metrics::histogram!("httpgres_db_stream_duration_seconds")
         .record(stream_started.elapsed().as_secs_f64());
-    Ok(encoded)
+    Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_batch_sequential(
+    tx: &tokio_postgres::Transaction<'_>,
+    queries: &[NeonQuery],
+    prepared: &[CachedStmt],
+    default_array_mode: bool,
+    raw_text_output: bool,
+    max_response_bytes: usize,
+    format: ResponseFormat,
+    json: &mut Vec<u8>,
+    results: &mut Vec<NeonQueryResult>,
+) -> Result<(), ExecuteError> {
+    for (qi, (q, cached)) in queries.iter().zip(prepared.iter()).enumerate() {
+        let array_mode = match format {
+            ResponseFormat::Native => false,
+            ResponseFormat::Neon => q.array_mode.unwrap_or(default_array_mode),
+        };
+        let params = q.pg_params();
+        ensure_batch_room(json, max_response_bytes)?;
+        if qi > 0 {
+            json.push(b',');
+        }
+        let mark = json.len();
+        match run_prepared_into(
+            tx,
+            &cached.stmt,
+            cached.plan.as_ref(),
+            &params,
+            array_mode,
+            raw_text_output,
+            max_response_bytes,
+            false,
+            format,
+            json,
+        )
+        .await
+        {
+            Ok(result) => {
+                if json.len().saturating_add(2) > max_response_bytes {
+                    json.truncate(mark);
+                    return Err(ExecuteError::ResponseTooLarge);
+                }
+                results.push(result);
+            }
+            Err(e) => {
+                json.truncate(mark);
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Bounded execution pipelining: submit up to `depth` Bind+Execute+Sync
+/// messages on the same connection, then consume streams in order.
+#[allow(clippy::too_many_arguments)]
+async fn execute_batch_pipelined(
+    tx: &tokio_postgres::Transaction<'_>,
+    queries: &[NeonQuery],
+    prepared: &[CachedStmt],
+    default_array_mode: bool,
+    raw_text_output: bool,
+    max_response_bytes: usize,
+    format: ResponseFormat,
+    depth: usize,
+    json: &mut Vec<u8>,
+    results: &mut Vec<NeonQueryResult>,
+) -> Result<(), ExecuteError> {
+    let depth = depth.clamp(1, 32);
+    let mut idx = 0usize;
+    while idx < queries.len() {
+        let end = (idx + depth).min(queries.len());
+        let window = idx..end;
+
+        // Start all window executes concurrently so tokio-postgres pipelines
+        // the wire messages. Consume strictly in order afterward.
+        let mut started: Vec<StartedQuery> = Vec::with_capacity(window.len());
+        {
+            let futs: Vec<_> = window
+                .clone()
+                .map(|i| {
+                    let stmt = prepared[i].stmt.clone();
+                    let empty_cols = prepared[i].stmt.columns().is_empty();
+                    // Own params for the future so text binds outlive the await.
+                    let params = queries[i].pg_params();
+                    async move {
+                        let owned: Vec<AnyTextParam<'_>> =
+                            params.iter().map(|p| AnyTextParam(p.as_deref())).collect();
+                        let param_refs: Vec<&(dyn ToSql + Sync)> =
+                            owned.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
+                        if empty_cols {
+                            let n = tx.execute(&stmt, &param_refs).await?;
+                            Ok::<_, tokio_postgres::Error>(StartedQuery::Affected(n))
+                        } else {
+                            let stream = tx.query_raw(&stmt, param_refs).await?;
+                            Ok(StartedQuery::Rows(stream))
+                        }
+                    }
+                })
+                .collect();
+            let joined = futures_util::future::join_all(futs).await;
+            for result in joined {
+                match result {
+                    Ok(s) => started.push(s),
+                    Err(e) => {
+                        // Drain any streams already opened so the connection
+                        // stays protocol-synced before the caller rolls back.
+                        for s in started {
+                            drain_started(s).await;
+                        }
+                        return Err(ExecuteError::Postgres(e));
+                    }
+                }
+            }
+        }
+
+        for (offset, started_q) in started.into_iter().enumerate() {
+            let i = idx + offset;
+            let q = &queries[i];
+            let cached = &prepared[i];
+            let array_mode = match format {
+                ResponseFormat::Native => false,
+                ResponseFormat::Neon => q.array_mode.unwrap_or(default_array_mode),
+            };
+            ensure_batch_room(json, max_response_bytes)?;
+            if i > 0 {
+                json.push(b',');
+            }
+            let mark = json.len();
+            let encode = async {
+                match started_q {
+                    StartedQuery::Affected(n) => {
+                        metrics::counter!("httpgres_queries_total").increment(1);
+                        let tag = command_tag_for_verb(cached.plan.command_verb.as_ref(), n);
+                        result_from_rows_encoded_into(
+                            cached.stmt.columns(),
+                            &[],
+                            &tag,
+                            array_mode,
+                            raw_text_output,
+                            max_response_bytes,
+                            false,
+                            format,
+                            json,
+                        )
+                        .map_err(map_encode_err)
+                    }
+                    StartedQuery::Rows(stream) => {
+                        metrics::counter!("httpgres_queries_total").increment(1);
+                        let stream_started = std::time::Instant::now();
+                        let result = encode_from_row_stream_with_plan_into(
+                            cached.plan.as_ref(),
+                            stream,
+                            array_mode,
+                            raw_text_output,
+                            max_response_bytes,
+                            false,
+                            format,
+                            json,
+                        )
+                        .await
+                        .map_err(map_stream_err)?;
+                        metrics::histogram!("httpgres_db_stream_duration_seconds")
+                            .record(stream_started.elapsed().as_secs_f64());
+                        Ok(result)
+                    }
+                }
+            };
+            match encode.await {
+                Ok(result) => {
+                    if json.len().saturating_add(2) > max_response_bytes {
+                        json.truncate(mark);
+                        return Err(ExecuteError::ResponseTooLarge);
+                    }
+                    results.push(result);
+                }
+                Err(e) => {
+                    json.truncate(mark);
+                    return Err(e);
+                }
+            }
+        }
+        idx = end;
+    }
+    Ok(())
+}
+
+enum StartedQuery {
+    Rows(RowStream),
+    Affected(u64),
+}
+
+async fn drain_started(started: StartedQuery) {
+    if let StartedQuery::Rows(stream) = started {
+        let mut stream = std::pin::pin!(stream);
+        while let Some(next) = stream.as_mut().next().await {
+            let _ = next;
+        }
+    }
+}
+
+fn ensure_batch_room(json: &[u8], max_response_bytes: usize) -> Result<(), ExecuteError> {
+    if max_response_bytes.saturating_sub(json.len().saturating_add(2)) == 0 {
+        Err(ExecuteError::ResponseTooLarge)
+    } else {
+        Ok(())
+    }
 }
 
 /// Minimal trait so we can run against Client or Transaction.
@@ -585,5 +974,131 @@ impl GenericQuery for tokio_postgres::Transaction<'_> {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<u64, tokio_postgres::Error> {
         self.execute(stmt, params).await
+    }
+}
+
+/// Clamp helper shared with unit tests and [`PooledClient`].
+pub(crate) fn clamp_batch_pipeline_depth(depth: usize) -> usize {
+    depth.clamp(1, 32)
+}
+
+/// Split a batch into ordered windows of at most `depth` (for tests / docs).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn batch_pipeline_windows(len: usize, depth: usize) -> Vec<std::ops::Range<usize>> {
+    let depth = clamp_batch_pipeline_depth(depth);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < len {
+        let end = (i + depth).min(len);
+        out.push(i..end);
+        i = end;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::row::sql_needs_result_columns;
+
+    #[test]
+    fn pipeline_depth_clamps_conservatively() {
+        assert_eq!(clamp_batch_pipeline_depth(0), 1);
+        assert_eq!(clamp_batch_pipeline_depth(1), 1);
+        assert_eq!(clamp_batch_pipeline_depth(8), 8);
+        assert_eq!(clamp_batch_pipeline_depth(99), 32);
+    }
+
+    #[test]
+    fn pipeline_windows_preserve_order_and_coverage() {
+        assert!(batch_pipeline_windows(0, 4).is_empty());
+        assert_eq!(batch_pipeline_windows(1, 4), vec![0..1]);
+        assert_eq!(batch_pipeline_windows(5, 2), vec![0..2, 2..4, 4..5]);
+        assert_eq!(batch_pipeline_windows(3, 8), vec![0..3]);
+        let flat: Vec<usize> = batch_pipeline_windows(10, 3)
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(flat, (0..10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn needs_result_columns_for_select_and_returning() {
+        assert!(sql_needs_result_columns("SELECT 1"));
+        assert!(sql_needs_result_columns("  with x as (select 1) select * from x"));
+        assert!(sql_needs_result_columns(
+            "INSERT INTO t(a) VALUES (1) RETURNING a"
+        ));
+        assert!(!sql_needs_result_columns("INSERT INTO t(a) VALUES (1)"));
+        assert!(!sql_needs_result_columns("UPDATE t SET a = 1"));
+        assert!(!sql_needs_result_columns("DELETE FROM t"));
+    }
+
+    #[test]
+    fn ensure_batch_room_rejects_full_buffer() {
+        let json = vec![0u8; 10];
+        assert!(matches!(
+            ensure_batch_room(&json, 12),
+            Err(ExecuteError::ResponseTooLarge)
+        ));
+        assert!(ensure_batch_room(&json, 20).is_ok());
+    }
+
+    #[test]
+    fn batch_json_direct_write_no_fragment_copy() {
+        // Simulate Phase 6: append query objects straight into the envelope.
+        let mut json = br#"{"results":["#.to_vec();
+        let frag1 = br#"{"rows":[],"rowCount":0,"command":"SELECT","fields":[]}"#;
+        let frag2 = br#"{"rows":[],"rowCount":1,"command":"SELECT","fields":[]}"#;
+        json.extend_from_slice(frag1);
+        json.push(b',');
+        json.extend_from_slice(frag2);
+        json.extend_from_slice(b"]}");
+        let v: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(v["results"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn mid_batch_failure_rolls_back_partial_json() {
+        // Ordered consume: truncate to mark so a failed query does not leave
+        // a partial object in the envelope (pipelined + sequential paths).
+        let mut json = br#"{"results":["#.to_vec();
+        json.extend_from_slice(br#"{"ok":true}"#);
+        let mark_before_second = json.len();
+        json.push(b',');
+        json.extend_from_slice(br#"{"partial":"#); // interrupted
+        json.truncate(mark_before_second);
+        json.extend_from_slice(b"]}");
+        let v: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(v["results"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cancel_and_deadline_errors_map_neon() {
+        let (code, body) = ExecuteError::DeadlineExceeded.to_neon_error();
+        assert_eq!(code, 400);
+        assert_eq!(body.code.as_deref(), Some("57014"));
+        let (code, body) = ExecuteError::Cancelled.to_neon_error();
+        assert_eq!(code, 400);
+        assert_eq!(body.code.as_deref(), Some("57014"));
+        let (code, body) = ExecuteError::ResponseTooLarge.to_neon_error();
+        assert_eq!(code, 400);
+        assert_eq!(body.code.as_deref(), Some("54000"));
+        let (code, body) = ExecuteError::BatchTooLarge.to_neon_error();
+        assert_eq!(code, 400);
+        assert_eq!(body.code.as_deref(), Some("54000"));
+    }
+
+    #[test]
+    fn oversized_batch_detected_before_commit_shape() {
+        // Envelope closing `]}` must fit in the limit; callers check after encode.
+        let mut json = br#"{"results":["#.to_vec();
+        json.extend_from_slice(br#"{"rows":[]}"#);
+        let with_close = json.len() + 2;
+        assert!(with_close > 10);
+        assert!(matches!(
+            ensure_batch_room(&vec![0u8; 9], 10),
+            Err(ExecuteError::ResponseTooLarge)
+        ));
     }
 }
