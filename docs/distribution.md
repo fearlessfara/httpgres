@@ -4,9 +4,9 @@ Spec §19 packaging pipelines for GHCR, Docker Hub, crates.io, npm, PyPI, and Gi
 
 ## Current version
 
-`0.6.0` across Cargo workspace, `@httpgres/client`, `@httpgres/drizzle`, and Python `httpgres`.
+`0.7.0` across Cargo workspace, `@httpgres/client`, `@httpgres/drizzle`, and Python `httpgres`.
 
-Public cuts: `v0.4.0` (types), `v0.5.0` (security), `v0.6.0` (performance).
+Public cuts: `v0.4.0` (types), `v0.5.0` (security), `v0.6.0` / `v0.7.0` (performance).
 
 ## Containers
 

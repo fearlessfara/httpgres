@@ -153,7 +153,7 @@ cd python && python -m pip install -e "../../../drivers/python[orm,dev]" && pyth
 
 Integration tests expect Postgres on `127.0.0.1:5432` with users from `examples/docker-compose/init.sql` (or set `HTTPGRES_TEST_PG_HOST` / `HTTPGRES_TEST_PG_PORT`). See also [tests/app-emulation/README.md](tests/app-emulation/README.md).
 
-> **Note:** Public packages/images: **`v0.4.0`** (types), **`v0.5.0`** (security), **`v0.6.0`** (performance). See [docs/distribution.md](docs/distribution.md).
+> **Note:** Public packages/images: **`v0.4.0`** (types), **`v0.5.0`** (security), **`v0.6.0`** / **`v0.7.0`** (performance). See [docs/distribution.md](docs/distribution.md).
 
 ## Documentation
 
