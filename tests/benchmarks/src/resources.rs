@@ -1,11 +1,23 @@
-//! Best-effort process resource sampling (Linux /proc). Never invents numbers.
+//! Best-effort process resource sampling. Never invents numbers.
+//!
+//! Linux: `/proc/<pid>/status` (VmRSS) and `/proc/<pid>/stat` (utime+stime jiffies).
+//! macOS / other Unix: `ps` RSS (kB) and cumulative CPU time parsed to
+//! centiseconds so deltas remain comparable within a run (not Linux jiffies).
 
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 use crate::stats::ResourceSample;
 
 pub fn read_rss_kb(pid: u32) -> Option<u64> {
+    if let Some(kb) = read_rss_kb_proc(pid) {
+        return Some(kb);
+    }
+    read_rss_kb_ps(pid)
+}
+
+fn read_rss_kb_proc(pid: u32) -> Option<u64> {
     let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     for line in status.lines() {
         if let Some(rest) = line.strip_prefix("VmRSS:") {
@@ -16,8 +28,29 @@ pub fn read_rss_kb(pid: u32) -> Option<u64> {
     None
 }
 
-/// Approximate CPU time in jiffies from /proc/<pid>/stat fields 14+15 (utime+stime).
+fn read_rss_kb_ps(pid: u32) -> Option<u64> {
+    let out = Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.split_whitespace().next()?.parse().ok()
+}
+
+/// Approximate CPU time units from `/proc/<pid>/stat` fields 14+15 (utime+stime).
+/// On platforms without `/proc`, falls back to `ps` cumulative CPU time in
+/// centiseconds (100ths of a second) so before/after deltas still work.
 pub fn read_cpu_jiffies(pid: u32) -> Option<u64> {
+    if let Some(j) = read_cpu_jiffies_proc(pid) {
+        return Some(j);
+    }
+    read_cpu_centis_ps(pid)
+}
+
+fn read_cpu_jiffies_proc(pid: u32) -> Option<u64> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // comm may contain spaces/parens; split after last ')' of the first field group.
     let after = stat.rsplit(')').next()?.trim_start();
@@ -31,12 +64,82 @@ pub fn read_cpu_jiffies(pid: u32) -> Option<u64> {
     Some(utime.saturating_add(stime))
 }
 
+fn read_cpu_centis_ps(pid: u32) -> Option<u64> {
+    // macOS/BSD: `time` is [[dd-]hh:]mm:ss
+    let out = Command::new("ps")
+        .args(["-o", "time=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let raw = text.split_whitespace().next()?;
+    parse_ps_cputime_centis(raw)
+}
+
+fn parse_ps_cputime_centis(s: &str) -> Option<u64> {
+    // Forms: SS, MM:SS, HH:MM:SS, DD-HH:MM:SS (seconds are integers on Darwin).
+    let (days, rest) = if let Some((d, r)) = s.split_once('-') {
+        (d.parse::<u64>().ok()?, r)
+    } else {
+        (0u64, s)
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    let (h, m, sec) = match parts.as_slice() {
+        [ss] => (0, 0, ss.parse::<u64>().ok()?),
+        [mm, ss] => (0, mm.parse::<u64>().ok()?, ss.parse::<u64>().ok()?),
+        [hh, mm, ss] => (
+            hh.parse::<u64>().ok()?,
+            mm.parse::<u64>().ok()?,
+            ss.parse::<u64>().ok()?,
+        ),
+        _ => return None,
+    };
+    let total_secs = days
+        .saturating_mul(86_400)
+        .saturating_add(h.saturating_mul(3_600))
+        .saturating_add(m.saturating_mul(60))
+        .saturating_add(sec);
+    Some(total_secs.saturating_mul(100))
+}
+
 pub fn sample_gateway(pid: Option<u32>) -> Option<ResourceSample> {
     let pid = pid?;
+    let rss = read_rss_kb(pid);
     Some(ResourceSample {
-        gateway_rss_kb: read_rss_kb(pid),
+        gateway_rss_kb: rss,
         gateway_cpu_jiffies: read_cpu_jiffies(pid),
+        gateway_cpu_delta: None,
+        cpu_units_per_request: None,
+        peak_rss_kb: rss,
     })
+}
+
+/// Combine start/end samples into a single resource record with CPU delta.
+pub fn merge_delta(
+    before: Option<ResourceSample>,
+    after: Option<ResourceSample>,
+    samples: usize,
+) -> Option<ResourceSample> {
+    let after = after?;
+    let mut out = after.clone();
+    if let Some(b) = before {
+        if let (Some(a_cpu), Some(b_cpu)) = (after.gateway_cpu_jiffies, b.gateway_cpu_jiffies) {
+            let delta = a_cpu.saturating_sub(b_cpu);
+            out.gateway_cpu_delta = Some(delta);
+            if samples > 0 {
+                out.cpu_units_per_request = Some(delta as f64 / samples as f64);
+            }
+        }
+        out.peak_rss_kb = match (b.gateway_rss_kb, after.gateway_rss_kb) {
+            (Some(x), Some(y)) => Some(x.max(y)),
+            (Some(x), None) => Some(x),
+            (None, Some(y)) => Some(y),
+            (None, None) => None,
+        };
+    }
+    Some(out)
 }
 
 pub fn discover_gateway_pid(listen_hint: &str) -> Option<u32> {
@@ -61,4 +164,17 @@ pub fn discover_gateway_pid(listen_hint: &str) -> Option<u32> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_ps_cputime_centis;
+
+    #[test]
+    fn parses_ps_time_forms() {
+        assert_eq!(parse_ps_cputime_centis("12"), Some(1200));
+        assert_eq!(parse_ps_cputime_centis("1:02"), Some(6200));
+        assert_eq!(parse_ps_cputime_centis("1:01:02"), Some(366_200));
+        assert_eq!(parse_ps_cputime_centis("1-00:00:01"), Some(8_640_100));
+    }
 }

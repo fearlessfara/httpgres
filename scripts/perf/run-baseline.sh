@@ -20,6 +20,13 @@ STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 RUN_DIR="${HTTPGRES_PERF_RUN_DIR:-/tmp/httpgres-perf/${STAMP}}"
 mkdir -p "$OUT_DIR" "$RUN_DIR"
 
+# Document PgBouncer skip when the optional transport is absent from the list
+# or the port is 0 (harness bails with "pgbouncer disabled").
+if [[ "$PGBOUNCER_PORT" == "0" ]] || [[ ",${TRANSPORTS}," != *",pgbouncer,"* ]]; then
+  echo "==> PgBouncer: skipped (set HTTPGRES_BENCH_PGBOUNCER_PORT + include pgbouncer in HTTPGRES_PERF_TRANSPORTS)"
+  echo "pgbouncer: skipped (port=${PGBOUNCER_PORT})" >>"$RUN_DIR/skips.txt"
+fi
+
 echo "==> host fingerprint"
 ./scripts/perf/capture-host.sh "$RUN_DIR/host.txt"
 cp "$RUN_DIR/host.txt" "$OUT_DIR/performance-host.txt"

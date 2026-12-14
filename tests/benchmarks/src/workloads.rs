@@ -458,6 +458,23 @@ pub fn suite_workloads(suite: &str) -> anyhow::Result<Vec<Workload>> {
             "response_limit_reject",
             "pool_saturation",
         ]),
-        other => anyhow::bail!("unknown suite: {other} (smoke|core|quick-baseline|baseline)"),
+        // Gaps suite: previously missing heavy workloads + high concurrency focus.
+        "extended" => pick(&[
+            "select_1",
+            "param_select",
+            "prep_cache_hit",
+            "prep_cache_miss",
+            "rows_100",
+            "rows_1000",
+            "rows_10000",
+            "batch_10",
+            "batch_50",
+            "batch_100",
+            "types_mixed",
+            "pool_saturation",
+        ]),
+        other => anyhow::bail!(
+            "unknown suite: {other} (smoke|core|quick-baseline|extended|baseline)"
+        ),
     }
 }
