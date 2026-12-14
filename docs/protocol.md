@@ -52,6 +52,25 @@ Parameters are converted like Neon proxy `json_to_pg_text`:
 
 Parameters are bound with the PostgreSQL text format and never concatenated into SQL.
 
+### Result value encoding
+
+When `Neon-Raw-Text-Output` is absent/false, cells use JSON-native types where safe:
+
+| PostgreSQL | JSON |
+|------------|------|
+| `bool` | boolean |
+| `int2` / `int4` | number |
+| `int8` / `numeric` | string (lossless) |
+| `float4` / `float8` | number (non-finite → string) |
+| `uuid` / `date` / `timestamp` / `timestamptz` / `interval` | string |
+| `bytea` | `\x` hex string |
+| `json` / `jsonb` | object/array |
+| arrays of the above | JSON array |
+| enums | string (label) |
+| ranges | Postgres text form (e.g. `[1,10)`) |
+
+`dataTypeModifier` comes from the RowDescription typmod. Command tags follow the SQL verb (`INSERT … RETURNING` → `INSERT`), not whether columns were returned.
+
 ### Batch body
 
 ```json

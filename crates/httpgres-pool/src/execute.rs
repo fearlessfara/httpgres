@@ -459,18 +459,26 @@ async fn run_prepared_on<C: GenericQuery>(
     })
 }
 
+/// Build a Postgres-shaped CommandComplete tag from the SQL verb + row count.
+/// Uses the statement verb (not whether the result has columns) so
+/// `INSERT … RETURNING` yields `INSERT 0 n`, not `SELECT n`.
 fn command_tag_for(query: &str, n: u64) -> String {
-    let trimmed = query.trim_start();
+    let trimmed = query.trim_start().trim_start_matches('(');
     let first = trimmed
         .split_whitespace()
         .next()
         .unwrap_or("SELECT")
+        .trim_matches(|c: char| c == '(' || c == ';')
         .to_ascii_uppercase();
     match first.as_str() {
         "SELECT" | "WITH" | "SHOW" | "EXPLAIN" | "VALUES" | "TABLE" => format!("SELECT {n}"),
         "INSERT" => format!("INSERT 0 {n}"),
         "UPDATE" => format!("UPDATE {n}"),
         "DELETE" => format!("DELETE {n}"),
+        "MERGE" => format!("MERGE {n}"),
+        "MOVE" => format!("MOVE {n}"),
+        "FETCH" => format!("FETCH {n}"),
+        "COPY" => format!("COPY {n}"),
         other => other.to_string(),
     }
 }

@@ -58,5 +58,8 @@ More: [websocket.md](websocket.md).
 |------|--------|
 | Neon HTTP driver suite | Verified |
 | Neon WS `Client` | Verified (compat harness) |
+| Scalar / array / enum / range JSON encoding | Verified (v0.4) |
+| Percent-decoded connection-string credentials | Verified |
 | Neon Prisma adapter | Unverified / unsupported |
 | `subtls` SSL-over-WS | Unsupported |
+| Composite / multirange rich JSON | Best-effort (`\x` hex) |
