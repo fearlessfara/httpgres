@@ -92,13 +92,15 @@ async fn handle_query_inner(
     if let Err(resp) = check_rate_limit(&state, &client.ip, Some(&creds.username)) {
         audit::sql_event(
             state.audit_log,
-            "/v1/query",
-            &client.ip,
-            &creds.username,
-            &creds.database,
-            AuditOutcome::RateLimited,
-            started.elapsed().as_millis() as u64,
-            Some("54000"),
+            audit::SqlAudit {
+                endpoint: "/v1/query",
+                client_ip: &client.ip,
+                username: &creds.username,
+                database: &creds.database,
+                outcome: AuditOutcome::RateLimited,
+                duration_ms: started.elapsed().as_millis() as u64,
+                error_code: Some("54000"),
+            },
         );
         return resp;
     }
@@ -151,8 +153,8 @@ async fn handle_query_inner(
     };
 
     let _auth_permit = match state.auth_concurrency.try_acquire() {
-        Ok(p) => p,
-        Err(()) => {
+        Some(p) => p,
+        None => {
             audit::auth_event(
                 state.audit_log,
                 "/v1/query",
@@ -183,13 +185,15 @@ async fn handle_query_inner(
             }
             audit::sql_event(
                 state.audit_log,
-                "/v1/query",
-                &client.ip,
-                &creds.username,
-                &creds.database,
-                AuditOutcome::Error,
-                started.elapsed().as_millis() as u64,
-                None,
+                audit::SqlAudit {
+                    endpoint: "/v1/query",
+                    client_ip: &client.ip,
+                    username: &creds.username,
+                    database: &creds.database,
+                    outcome: AuditOutcome::Error,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    error_code: None,
+                },
             );
             return with_no_store(neon_like(ExecuteError::from(e)));
         }
@@ -276,26 +280,30 @@ async fn handle_query_inner(
         Ok(value) => {
             audit::sql_event(
                 state.audit_log,
-                "/v1/query",
-                &client.ip,
-                &creds.username,
-                &creds.database,
-                AuditOutcome::Ok,
-                started.elapsed().as_millis() as u64,
-                None,
+                audit::SqlAudit {
+                    endpoint: "/v1/query",
+                    client_ip: &client.ip,
+                    username: &creds.username,
+                    database: &creds.database,
+                    outcome: AuditOutcome::Ok,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    error_code: None,
+                },
             );
             with_no_store((StatusCode::OK, axum::Json(value)).into_response())
         }
         Err(err) => {
             audit::sql_event(
                 state.audit_log,
-                "/v1/query",
-                &client.ip,
-                &creds.username,
-                &creds.database,
-                AuditOutcome::Error,
-                started.elapsed().as_millis() as u64,
-                None,
+                audit::SqlAudit {
+                    endpoint: "/v1/query",
+                    client_ip: &client.ip,
+                    username: &creds.username,
+                    database: &creds.database,
+                    outcome: AuditOutcome::Error,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    error_code: None,
+                },
             );
             with_no_store(neon_like(err))
         }

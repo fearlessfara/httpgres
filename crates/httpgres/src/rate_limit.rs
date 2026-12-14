@@ -176,8 +176,8 @@ impl AuthConcurrencyGate {
         }
     }
 
-    pub fn try_acquire(&self) -> Result<OwnedSemaphorePermit, ()> {
-        self.sem.clone().try_acquire_owned().map_err(|_| ())
+    pub fn try_acquire(&self) -> Option<OwnedSemaphorePermit> {
+        self.sem.clone().try_acquire_owned().ok()
     }
 }
 
@@ -223,8 +223,8 @@ mod tests {
     fn auth_concurrency_bound() {
         let gate = AuthConcurrencyGate::new(1);
         let a = gate.try_acquire().unwrap();
-        assert!(gate.try_acquire().is_err());
+        assert!(gate.try_acquire().is_none());
         drop(a);
-        assert!(gate.try_acquire().is_ok());
+        assert!(gate.try_acquire().is_some());
     }
 }

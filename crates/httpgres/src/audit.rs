@@ -23,17 +23,19 @@ impl AuditOutcome {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SqlAudit<'a> {
+    pub endpoint: &'a str,
+    pub client_ip: &'a str,
+    pub username: &'a str,
+    pub database: &'a str,
+    pub outcome: AuditOutcome,
+    pub duration_ms: u64,
+    pub error_code: Option<&'a str>,
+}
+
 /// Emit a gateway audit span. Never pass passwords, API keys, or bind params.
-pub fn sql_event(
-    enabled: bool,
-    endpoint: &str,
-    client_ip: &str,
-    username: &str,
-    database: &str,
-    outcome: AuditOutcome,
-    duration_ms: u64,
-    error_code: Option<&str>,
-) {
+pub fn sql_event(enabled: bool, evt: SqlAudit<'_>) {
     if !enabled {
         return;
     }
@@ -41,13 +43,13 @@ pub fn sql_event(
         target: "httpgres_audit",
         audit = true,
         event = "sql",
-        endpoint,
-        client_ip,
-        username,
-        database,
-        outcome = outcome.as_str(),
-        duration_ms,
-        error_code,
+        endpoint = evt.endpoint,
+        client_ip = evt.client_ip,
+        username = evt.username,
+        database = evt.database,
+        outcome = evt.outcome.as_str(),
+        duration_ms = evt.duration_ms,
+        error_code = evt.error_code,
         "audit"
     );
 }
