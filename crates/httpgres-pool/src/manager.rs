@@ -10,7 +10,8 @@ use tokio_postgres::{Client, Config, NoTls, Statement};
 use tracing::{debug, warn};
 
 use crate::budget::{BudgetPermit, ConnectionBudget};
-use crate::stmt_cache::StmtLru;
+use crate::session::sql_may_dirty_session;
+use crate::stmt_cache::{CachedStmt, StmtLru};
 use crate::tls::UpstreamTls;
 
 #[derive(Debug, Clone)]
@@ -164,28 +165,30 @@ impl PooledClient {
     }
 
     /// Prepare with a per-connection LRU cache (survives light recycle).
-    pub async fn prepare_cached(&mut self, sql: &str) -> Result<Statement, PoolError> {
-        if let Some(stmt) = self.stmts.get(sql) {
+    /// Also returns cached SQL dirty classification (computed once per miss).
+    pub async fn prepare_cached(&mut self, sql: &str) -> Result<(Statement, bool), PoolError> {
+        if let Some(cached) = self.stmts.get(sql) {
             metrics::counter!("httpgres_stmt_cache_total", "result" => "hit").increment(1);
-            return Ok(stmt);
+            return Ok((cached.stmt, cached.may_dirty));
         }
         metrics::counter!("httpgres_stmt_cache_total", "result" => "miss").increment(1);
         let max = self.manager.config.max_cached_statements.max(1);
+        let may_dirty = sql_may_dirty_session(sql);
         let stmt = self
             .client()
             .prepare(sql)
             .await
             .map_err(PoolError::Postgres)?;
-        if self
-            .stmts
-            .insert(sql.to_string(), stmt.clone(), max)
-            .is_some()
-        {
+        let entry = CachedStmt {
+            stmt: stmt.clone(),
+            may_dirty,
+        };
+        if self.stmts.insert(sql.to_string(), entry, max).is_some() {
             // Evicted handle is dropped; server-side prepare is cleared on
             // DISCARD ALL / connection close (bounded by max_cached_statements).
             metrics::counter!("httpgres_stmt_cache_total", "result" => "evict").increment(1);
         }
-        Ok(stmt)
+        Ok((stmt, may_dirty))
     }
 
     /// Resolve many SQL strings: cache hits first, then bounded pipelined
@@ -212,12 +215,12 @@ impl PooledClient {
             }
         }
 
-        let mut by_sql: HashMap<&str, Statement> = HashMap::with_capacity(unique_order.len());
+        let mut by_sql: HashMap<&str, CachedStmt> = HashMap::with_capacity(unique_order.len());
         let mut misses: Vec<&str> = Vec::new();
         for sql in &unique_order {
-            if let Some(stmt) = self.stmts.get(sql) {
+            if let Some(cached) = self.stmts.get(sql) {
                 metrics::counter!("httpgres_stmt_cache_total", "result" => "hit").increment(1);
-                by_sql.insert(*sql, stmt);
+                by_sql.insert(*sql, cached);
             } else {
                 misses.push(*sql);
             }
@@ -237,15 +240,19 @@ impl PooledClient {
             };
             for (sql, result) in chunk.iter().zip(prepared) {
                 let stmt = result.map_err(PoolError::Postgres)?;
+                let entry = CachedStmt {
+                    stmt: stmt.clone(),
+                    may_dirty: sql_may_dirty_session(sql),
+                };
                 if self
                     .stmts
-                    .insert((*sql).to_string(), stmt.clone(), max)
+                    .insert((*sql).to_string(), entry.clone(), max)
                     .is_some()
                 {
                     metrics::counter!("httpgres_stmt_cache_total", "result" => "evict")
                         .increment(1);
                 }
-                by_sql.insert(*sql, stmt);
+                by_sql.insert(*sql, entry);
             }
         }
 
@@ -254,7 +261,7 @@ impl PooledClient {
             out.push(
                 by_sql
                     .get(sql)
-                    .cloned()
+                    .map(|c| c.stmt.clone())
                     .expect("every SQL prepared or cached"),
             );
         }

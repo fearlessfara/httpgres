@@ -172,9 +172,6 @@ impl QueryExecutor {
         max_response_bytes: usize,
         format: ResponseFormat,
     ) -> Result<QueryResponse, ExecuteError> {
-        if sql_may_dirty_session(query) {
-            client.mark_dirty();
-        }
         let encoded = run_query_cached(
             client,
             query,
@@ -242,6 +239,8 @@ impl QueryExecutor {
         if queries.len() > max_batch_queries {
             return Err(ExecuteError::BatchTooLarge);
         }
+        // Dirty classification is resolved with prepare_cached_many (cached).
+        // Mark dirty for any query that may leave session state before execute.
         for q in queries {
             if sql_may_dirty_session(&q.query) {
                 client.mark_dirty();
@@ -457,7 +456,10 @@ async fn run_query_cached(
     retain_rows: bool,
     format: ResponseFormat,
 ) -> Result<crate::row::EncodedQuery, ExecuteError> {
-    let stmt = client.prepare_cached(query).await?;
+    let (stmt, may_dirty) = client.prepare_cached(query).await?;
+    if may_dirty {
+        client.mark_dirty();
+    }
     run_prepared_on(
         client.client(),
         &stmt,

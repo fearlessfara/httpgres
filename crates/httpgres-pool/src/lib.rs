@@ -4,6 +4,7 @@
 //! receives a connection authenticated under a different password for the same
 //! username.
 
+mod bounded;
 mod budget;
 mod execute;
 mod manager;

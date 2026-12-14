@@ -1,9 +1,13 @@
+use std::io::Write;
+
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use httpgres_protocol::{NeonField, NeonQueryResult};
 use serde_json::{Number, Value};
 use tokio_postgres::types::{FromSql, Kind, Type, WrongType};
 use tokio_postgres::{Column, Row};
 use uuid::Uuid;
+
+use crate::bounded::{map_bounded_io, map_json_write, BoundedWrite};
 
 /// Wire response shape selected before execute — one final encoding pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,12 +175,66 @@ pub(crate) fn command_tag_for_query(query: &str, n: u64) -> String {
     }
 }
 
+/// Precomputed per-column encode plan (avoids re-matching OID/kind each row).
+#[derive(Clone)]
+struct ColumnEncoder {
+    name: String,
+    ty: Type,
+    kind: ColumnEncodeKind,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ColumnEncodeKind {
+    Bool,
+    Int2,
+    Int4,
+    Int8,
+    Float4,
+    Float8,
+    Textual,
+    Numeric,
+    Uuid,
+    Json,
+    Timestamptz,
+    Timestamp,
+    Date,
+    Bytea,
+    /// Arrays / ranges / domains / unknowns — fall back to [`encode_row_value`].
+    Other,
+}
+
+fn column_encode_kind(ty: &Type) -> ColumnEncodeKind {
+    match ty.kind() {
+        Kind::Array(_)
+        | Kind::Enum(_)
+        | Kind::Domain(_)
+        | Kind::Range(_)
+        | Kind::Multirange(_)
+        | Kind::Composite(_) => return ColumnEncodeKind::Other,
+        _ => {}
+    }
+    match ty.oid() {
+        16 => ColumnEncodeKind::Bool,
+        17 => ColumnEncodeKind::Bytea,
+        21 => ColumnEncodeKind::Int2,
+        23 => ColumnEncodeKind::Int4,
+        20 => ColumnEncodeKind::Int8,
+        700 => ColumnEncodeKind::Float4,
+        701 => ColumnEncodeKind::Float8,
+        25 | 1043 | 19 | 18 | 1042 => ColumnEncodeKind::Textual,
+        1700 => ColumnEncodeKind::Numeric,
+        2950 => ColumnEncodeKind::Uuid,
+        114 | 3802 => ColumnEncodeKind::Json,
+        1184 => ColumnEncodeKind::Timestamptz,
+        1114 => ColumnEncodeKind::Timestamp,
+        1082 => ColumnEncodeKind::Date,
+        _ => ColumnEncodeKind::Other,
+    }
+}
+
 struct FormatRowEncoder {
     fields: Vec<NeonField>,
-    columns_len: usize,
-    // Column metadata needed per row (borrowed names/types via indices on each Row).
-    col_names: Vec<String>,
-    col_types: Vec<Type>,
+    columns: Vec<ColumnEncoder>,
     array_mode: bool,
     raw_text_output: bool,
     max_response_bytes: usize,
@@ -208,30 +266,37 @@ impl FormatRowEncoder {
                 format: "text".to_string(),
             })
             .collect();
-        let col_names: Vec<String> = columns.iter().map(|c| c.name().to_string()).collect();
-        let col_types: Vec<Type> = columns.iter().map(|c| c.type_().clone()).collect();
+        let col_encoders: Vec<ColumnEncoder> = columns
+            .iter()
+            .map(|c| {
+                let ty = c.type_().clone();
+                ColumnEncoder {
+                    name: c.name().to_string(),
+                    kind: column_encode_kind(&ty),
+                    ty,
+                }
+            })
+            .collect();
 
         let mut buf = Vec::with_capacity(256);
-        match format {
-            ResponseFormat::Neon => {
-                buf.extend_from_slice(br#"{"fields":"#);
-                serde_json::to_writer(&mut buf, &fields).map_err(|e| e.to_string())?;
-                if buf.len() > max_response_bytes {
-                    return Err("response too large".into());
+        {
+            let mut w = BoundedWrite::new(&mut buf, max_response_bytes);
+            match format {
+                ResponseFormat::Neon => {
+                    w.write_all(br#"{"fields":"#).map_err(map_bounded_io)?;
+                    serde_json::to_writer(&mut w, &fields).map_err(map_json_write)?;
+                    w.write_all(br#","rows":["#).map_err(map_bounded_io)?;
                 }
-                buf.extend_from_slice(br#","rows":["#);
-            }
-            ResponseFormat::Native => {
-                // Native envelope leads with rows; fields are written at finish.
-                buf.extend_from_slice(br#"{"rows":["#);
+                ResponseFormat::Native => {
+                    // Native envelope leads with rows; fields are written at finish.
+                    w.write_all(br#"{"rows":["#).map_err(map_bounded_io)?;
+                }
             }
         }
 
         Ok(Self {
             fields,
-            columns_len: columns.len(),
-            col_names,
-            col_types,
+            columns: col_encoders,
             // Native wire format always uses object rows.
             array_mode: match format {
                 ResponseFormat::Native => false,
@@ -253,22 +318,37 @@ impl FormatRowEncoder {
 
     fn push_row(&mut self, row: &Row) -> Result<(), String> {
         if self.rows_seen > 0 {
+            if self.buf.len().saturating_add(1) > self.max_response_bytes {
+                return Err("response too large".into());
+            }
             self.buf.push(b',');
         }
-        let encoded = encode_row_with_meta(
-            row,
-            self.columns_len,
-            &self.col_names,
-            &self.col_types,
-            self.array_mode,
-            self.raw_text_output,
-        )?;
-        serde_json::to_writer(&mut self.buf, &encoded).map_err(|e| e.to_string())?;
-        if self.buf.len() > self.max_response_bytes {
-            return Err("response too large".into());
-        }
         if self.retain_rows {
+            let col_names: Vec<String> = self.columns.iter().map(|c| c.name.clone()).collect();
+            let col_types: Vec<Type> = self.columns.iter().map(|c| c.ty.clone()).collect();
+            let encoded = encode_row_with_meta(
+                row,
+                self.columns.len(),
+                &col_names,
+                &col_types,
+                self.array_mode,
+                self.raw_text_output,
+            )?;
+            {
+                let mut w = BoundedWrite::new(&mut self.buf, self.max_response_bytes);
+                serde_json::to_writer(&mut w, &encoded).map_err(map_json_write)?;
+            }
             self.out_rows.push(encoded);
+        } else {
+            // Direct PG→JSON into the response buffer (no serde_json::Value row).
+            let mut w = BoundedWrite::new(&mut self.buf, self.max_response_bytes);
+            write_row_direct(
+                &mut w,
+                row,
+                &self.columns,
+                self.array_mode,
+                self.raw_text_output,
+            )?;
         }
         self.rows_seen = self.rows_seen.saturating_add(1);
         Ok(())
@@ -279,36 +359,35 @@ impl FormatRowEncoder {
         command: String,
         row_count: Option<i64>,
     ) -> Result<EncodedQuery, String> {
-        use std::io::Write;
-        match self.format {
-            ResponseFormat::Neon => {
-                self.buf.extend_from_slice(br#"],"command":"#);
-                serde_json::to_writer(&mut self.buf, &command).map_err(|e| e.to_string())?;
-                self.buf.extend_from_slice(br#","rowCount":"#);
-                match row_count {
-                    Some(n) => write!(&mut self.buf, "{n}").map_err(|e| e.to_string())?,
-                    None => self.buf.extend_from_slice(b"null"),
+        {
+            let mut w = BoundedWrite::new(&mut self.buf, self.max_response_bytes);
+            match self.format {
+                ResponseFormat::Neon => {
+                    w.write_all(br#"],"command":"#).map_err(map_bounded_io)?;
+                    serde_json::to_writer(&mut w, &command).map_err(map_json_write)?;
+                    w.write_all(br#","rowCount":"#).map_err(map_bounded_io)?;
+                    match row_count {
+                        Some(n) => write!(&mut w, "{n}").map_err(map_bounded_io)?,
+                        None => w.write_all(b"null").map_err(map_bounded_io)?,
+                    }
+                    w.write_all(br#","rowAsArray":"#).map_err(map_bounded_io)?;
+                    w.write_all(if self.array_mode { b"true" } else { b"false" })
+                        .map_err(map_bounded_io)?;
+                    w.write_all(b"}").map_err(map_bounded_io)?;
                 }
-                self.buf.extend_from_slice(br#","rowAsArray":"#);
-                self.buf
-                    .extend_from_slice(if self.array_mode { b"true" } else { b"false" });
-                self.buf.push(b'}');
-            }
-            ResponseFormat::Native => {
-                self.buf.extend_from_slice(br#"],"rowCount":"#);
-                match row_count {
-                    Some(n) => write!(&mut self.buf, "{n}").map_err(|e| e.to_string())?,
-                    None => self.buf.extend_from_slice(b"null"),
+                ResponseFormat::Native => {
+                    w.write_all(br#"],"rowCount":"#).map_err(map_bounded_io)?;
+                    match row_count {
+                        Some(n) => write!(&mut w, "{n}").map_err(map_bounded_io)?,
+                        None => w.write_all(b"null").map_err(map_bounded_io)?,
+                    }
+                    w.write_all(br#","command":"#).map_err(map_bounded_io)?;
+                    serde_json::to_writer(&mut w, &command).map_err(map_json_write)?;
+                    w.write_all(br#","fields":"#).map_err(map_bounded_io)?;
+                    serde_json::to_writer(&mut w, &self.fields).map_err(map_json_write)?;
+                    w.write_all(b"}").map_err(map_bounded_io)?;
                 }
-                self.buf.extend_from_slice(br#","command":"#);
-                serde_json::to_writer(&mut self.buf, &command).map_err(|e| e.to_string())?;
-                self.buf.extend_from_slice(br#","fields":"#);
-                serde_json::to_writer(&mut self.buf, &self.fields).map_err(|e| e.to_string())?;
-                self.buf.push(b'}');
             }
-        }
-        if self.buf.len() > self.max_response_bytes {
-            return Err("response too large".into());
         }
         Ok(EncodedQuery {
             result: NeonQueryResult {
@@ -321,6 +400,103 @@ impl FormatRowEncoder {
             json: self.buf,
         })
     }
+}
+
+fn write_row_direct(
+    w: &mut BoundedWrite<'_>,
+    row: &Row,
+    columns: &[ColumnEncoder],
+    array_mode: bool,
+    raw_text_output: bool,
+) -> Result<(), String> {
+    if array_mode {
+        w.write_all(b"[").map_err(map_bounded_io)?;
+        for (i, col) in columns.iter().enumerate() {
+            if i > 0 {
+                w.write_all(b",").map_err(map_bounded_io)?;
+            }
+            write_cell_direct(w, row, i, col, raw_text_output)?;
+        }
+        w.write_all(b"]").map_err(map_bounded_io)?;
+    } else {
+        w.write_all(b"{").map_err(map_bounded_io)?;
+        for (i, col) in columns.iter().enumerate() {
+            if i > 0 {
+                w.write_all(b",").map_err(map_bounded_io)?;
+            }
+            serde_json::to_writer(&mut *w, &col.name).map_err(|e| e.to_string())?;
+            w.write_all(b":").map_err(map_bounded_io)?;
+            write_cell_direct(w, row, i, col, raw_text_output)?;
+        }
+        w.write_all(b"}").map_err(map_bounded_io)?;
+    }
+    Ok(())
+}
+
+fn write_cell_direct(
+    w: &mut BoundedWrite<'_>,
+    row: &Row,
+    idx: usize,
+    col: &ColumnEncoder,
+    raw_text_output: bool,
+) -> Result<(), String> {
+    // Hot path: write scalars without building serde_json::Value.
+    match col.kind {
+        ColumnEncodeKind::Bool => {
+            let v: Option<bool> = row.try_get(idx).map_err(|e| e.to_string())?;
+            match v {
+                None => w.write_all(b"null").map_err(map_bounded_io)?,
+                Some(b) if raw_text_output => {
+                    serde_json::to_writer(&mut *w, if b { "t" } else { "f" })
+                        .map_err(|e| e.to_string())?;
+                }
+                Some(b) => w
+                    .write_all(if b { b"true" } else { b"false" })
+                    .map_err(map_bounded_io)?,
+            }
+        }
+        ColumnEncodeKind::Int2 => {
+            let v: Option<i16> = row.try_get(idx).map_err(|e| e.to_string())?;
+            match v {
+                None => w.write_all(b"null").map_err(map_bounded_io)?,
+                Some(n) if raw_text_output => {
+                    serde_json::to_writer(&mut *w, &itoa_i64(i64::from(n)))
+                        .map_err(|e| e.to_string())?;
+                }
+                Some(n) => write!(w, "{n}").map_err(map_bounded_io)?,
+            }
+        }
+        ColumnEncodeKind::Int4 => {
+            let v: Option<i32> = row.try_get(idx).map_err(|e| e.to_string())?;
+            match v {
+                None => w.write_all(b"null").map_err(map_bounded_io)?,
+                Some(n) if raw_text_output => {
+                    serde_json::to_writer(&mut *w, &itoa_i64(i64::from(n)))
+                        .map_err(|e| e.to_string())?;
+                }
+                Some(n) => write!(w, "{n}").map_err(map_bounded_io)?,
+            }
+        }
+        ColumnEncodeKind::Int8 => {
+            let v: Option<i64> = row.try_get(idx).map_err(|e| e.to_string())?;
+            match v {
+                None => w.write_all(b"null").map_err(map_bounded_io)?,
+                Some(n) => {
+                    serde_json::to_writer(&mut *w, &itoa_i64(n)).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        ColumnEncodeKind::Textual | ColumnEncodeKind::Numeric | ColumnEncodeKind::Uuid => {
+            // Reuse Value path for escaping correctness on text-like types.
+            let val = encode_row_value(row, idx, &col.ty, raw_text_output)?;
+            serde_json::to_writer(&mut *w, &val).map_err(|e| e.to_string())?;
+        }
+        _ => {
+            let val = encode_row_value(row, idx, &col.ty, raw_text_output)?;
+            serde_json::to_writer(&mut *w, &val).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 fn encode_row_with_meta(
