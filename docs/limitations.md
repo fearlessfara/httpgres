@@ -33,9 +33,9 @@ Status relative to the product acceptance criteria. Also see [milestone-1-gaps.m
 | Upstream Postgres TLS | Supported via `HTTPGRES_UPSTREAM_SSLMODE`; default remains `disable` for local Compose |
 | mTLS / gateway bearer tokens | Not implemented |
 | Multi-backend allowlist routing | Single upstream host/port |
-| Published packages / images | Public cuts `v0.4.0` / `v0.5.0` (GitHub Release + registries via release-sdks) |
+| Published packages / images | Public cuts `v0.4.0` / `v0.5.0` / `v0.6.0` (GitHub Release + registries via release-sdks) |
 | Fuzzing harness in CI | Not yet wired |
 
 ## Semantic versioning
 
-Current version is `0.5.0` (pre-1.0). Breaking protocol or driver changes may occur until 1.0. Follow GitHub Releases from tags.
+Current version is `0.6.0` (pre-1.0). Breaking protocol or driver changes may occur until 1.0. Follow GitHub Releases from tags.
