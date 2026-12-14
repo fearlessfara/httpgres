@@ -1,0 +1,9 @@
+captured_at_utc=2026-12-14T15:58:18Z
+uname=Linux 6.12.115+ #1 SMP PREEMPT_DYNAMIC Fri Dec 11 16:09:36 UTC 2026 x86_64 GNU/Linux
+cpus=4
+cpu_model=Intel(R) Xeon(R) Processor
+mem_total_kb=16387312
+rustc=rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo=cargo 1.100.1 (3acc79c0c 2026-11-05)
+psql_client=psql (PostgreSQL) 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)
+postgres_server_version=16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)
