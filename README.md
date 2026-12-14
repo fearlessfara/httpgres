@@ -153,7 +153,7 @@ cd python && python -m pip install -e "../../../drivers/python[orm,dev]" && pyth
 
 Integration tests expect Postgres on `127.0.0.1:5432` with users from `examples/docker-compose/init.sql` (or set `HTTPGRES_TEST_PG_HOST` / `HTTPGRES_TEST_PG_PORT`). See also [tests/app-emulation/README.md](tests/app-emulation/README.md).
 
-> **Note:** Packages and container images are **not** published to npm/crates.io/PyPI/GHCR/Docker Hub until authorised. See [docs/distribution.md](docs/distribution.md).
+> **Note:** First public packages/images ship as **`v0.4.0`**. See [docs/distribution.md](docs/distribution.md).
 
 ## Documentation
 
@@ -175,7 +175,7 @@ Integration tests expect Postgres on `127.0.0.1:5432` with users from `examples/
 | Known limitations | [docs/limitations.md](docs/limitations.md) |
 | Troubleshooting | [docs/troubleshooting.md](docs/troubleshooting.md) |
 | Contributing | [docs/contributing.md](docs/contributing.md) |
-| Distribution (gated publish) | [docs/distribution.md](docs/distribution.md) |
+| Distribution | [docs/distribution.md](docs/distribution.md) |
 | Benchmarks (method + results) | [docs/benchmarks.md](docs/benchmarks.md) |
 | App-emulation tests | [tests/app-emulation/README.md](tests/app-emulation/README.md) |
 | AWS Lambda example | [examples/aws-lambda/](examples/aws-lambda/) |
@@ -195,7 +195,7 @@ HTTPGRES_BENCH_SMOKE=1 ./tests/benchmarks/scripts/run-benchmarks.sh
 
 ## Not yet delivered
 
-Prisma/Kysely verified suites, interactive ORM sessions beyond HTTP batches, mutual TLS / gateway bearer tokens, and published multi-arch images/packages remain open. See [docs/limitations.md](docs/limitations.md). **Do not publish packages until authorised.**
+Prisma/Kysely verified suites, interactive ORM sessions beyond HTTP batches, and mutual TLS remain open. See [docs/limitations.md](docs/limitations.md).
 
 ## License
 
