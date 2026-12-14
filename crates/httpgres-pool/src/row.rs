@@ -1,6 +1,6 @@
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use httpgres_protocol::{NeonField, NeonQueryResult};
-use serde_json::{json, Value};
+use serde_json::{Number, Value};
 use tokio_postgres::types::{FromSql, Kind, Type, WrongType};
 use tokio_postgres::{Column, Row};
 use uuid::Uuid;
@@ -12,18 +12,26 @@ pub fn result_from_rows(
     array_mode: bool,
     raw_text_output: bool,
 ) -> Result<NeonQueryResult, String> {
-    result_from_rows_bounded(
+    Ok(result_from_rows_encoded(
         columns,
         rows,
         command_tag,
         array_mode,
         raw_text_output,
         usize::MAX,
-    )
+        true,
+    )?
+    .result)
 }
 
-/// Encode rows while tracking approximate JSON size so oversized results are
-/// rejected without buffering an unbounded serde payload first.
+/// Query result plus Neon-shaped JSON written in a single pass (exact size).
+pub struct EncodedQuery {
+    pub result: NeonQueryResult,
+    pub neon_json: Vec<u8>,
+}
+
+/// Encode rows into a Neon JSON document while enforcing `max_response_bytes`
+/// against the final buffer length (no separate size-only serialise pass).
 pub fn result_from_rows_bounded(
     columns: &[Column],
     rows: &[Row],
@@ -32,45 +40,320 @@ pub fn result_from_rows_bounded(
     raw_text_output: bool,
     max_response_bytes: usize,
 ) -> Result<NeonQueryResult, String> {
-    let fields: Vec<NeonField> = columns
-        .iter()
-        .map(|c| NeonField {
-            name: c.name().to_string(),
-            data_type_id: c.type_().oid(),
-            table_id: c.table_oid().unwrap_or(0),
-            column_id: c.column_id().unwrap_or(0),
-            data_type_size: type_size(c.type_()),
-            data_type_modifier: c.type_modifier(),
-            format: "text".to_string(),
-        })
-        .collect();
+    Ok(result_from_rows_encoded(
+        columns,
+        rows,
+        command_tag,
+        array_mode,
+        raw_text_output,
+        max_response_bytes,
+        true,
+    )?
+    .result)
+}
 
-    let mut approx = serde_json::to_vec(&fields).map(|b| b.len()).unwrap_or(0);
-    // Envelope overhead for command / rowCount / rowAsArray.
-    approx = approx.saturating_add(64);
-    if approx > max_response_bytes {
-        return Err("response too large".into());
-    }
-
-    let mut out_rows = Vec::with_capacity(rows.len());
+/// Single-pass Neon JSON encode + structured result (from an in-memory slice).
+pub fn result_from_rows_encoded(
+    columns: &[Column],
+    rows: &[Row],
+    command_tag: &str,
+    array_mode: bool,
+    raw_text_output: bool,
+    max_response_bytes: usize,
+    retain_rows: bool,
+) -> Result<EncodedQuery, String> {
+    let mut enc = NeonRowEncoder::begin(
+        columns,
+        array_mode,
+        raw_text_output,
+        max_response_bytes,
+        retain_rows,
+    )?;
     for row in rows {
-        let encoded = encode_row(row, columns, array_mode, raw_text_output)?;
-        let row_bytes = serde_json::to_vec(&encoded).map(|b| b.len()).unwrap_or(0);
-        approx = approx.saturating_add(row_bytes).saturating_add(1);
-        if approx > max_response_bytes {
+        enc.push_row(row)?;
+    }
+    // Prefer the provided command tag (includes verb); fall back to counted tag.
+    let (command, row_count) = parse_command_tag(command_tag);
+    enc.finish_with_command(command, row_count)
+}
+
+#[derive(Debug)]
+pub enum StreamEncodeError {
+    TooLarge,
+    Db(tokio_postgres::Error),
+    Encode(String),
+}
+
+impl From<String> for StreamEncodeError {
+    fn from(value: String) -> Self {
+        if value == "response too large" {
+            Self::TooLarge
+        } else {
+            Self::Encode(value)
+        }
+    }
+}
+
+/// Encode Neon JSON incrementally from a PostgreSQL row stream (no `Vec<Row>`).
+pub async fn encode_from_row_stream<S>(
+    columns: &[Column],
+    stream: S,
+    query: &str,
+    array_mode: bool,
+    raw_text_output: bool,
+    max_response_bytes: usize,
+    retain_rows: bool,
+) -> Result<EncodedQuery, StreamEncodeError>
+where
+    S: futures_util::Stream<Item = Result<Row, tokio_postgres::Error>>,
+{
+    use futures_util::StreamExt;
+    use std::pin::pin;
+
+    let mut stream = pin!(stream);
+    let mut enc = NeonRowEncoder::begin(
+        columns,
+        array_mode,
+        raw_text_output,
+        max_response_bytes,
+        retain_rows,
+    )?;
+    while let Some(item) = stream.as_mut().next().await {
+        let row = item.map_err(StreamEncodeError::Db)?;
+        if let Err(e) = enc.push_row(&row) {
+            // Drain remaining rows so the connection stays usable for pooling.
+            while let Some(next) = stream.as_mut().next().await {
+                let _ = next;
+            }
+            return Err(e.into());
+        }
+    }
+    let n = enc.row_count();
+    let tag = command_tag_for_query(query, n);
+    let (command, row_count) = parse_command_tag(&tag);
+    enc.finish_with_command(command, row_count)
+        .map_err(StreamEncodeError::from)
+}
+
+pub(crate) fn command_tag_for_query(query: &str, n: u64) -> String {
+    let trimmed = query.trim_start().trim_start_matches('(');
+    let first = trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or("SELECT")
+        .trim_matches(|c: char| c == '(' || c == ';')
+        .to_ascii_uppercase();
+    match first.as_str() {
+        "SELECT" | "WITH" | "SHOW" | "EXPLAIN" | "VALUES" | "TABLE" => format!("SELECT {n}"),
+        "INSERT" => format!("INSERT 0 {n}"),
+        "UPDATE" => format!("UPDATE {n}"),
+        "DELETE" => format!("DELETE {n}"),
+        "MERGE" => format!("MERGE {n}"),
+        "MOVE" => format!("MOVE {n}"),
+        "FETCH" => format!("FETCH {n}"),
+        "COPY" => format!("COPY {n}"),
+        other => other.to_string(),
+    }
+}
+
+struct NeonRowEncoder {
+    fields: Vec<NeonField>,
+    columns_len: usize,
+    // Column metadata needed per row (borrowed names/types via indices on each Row).
+    col_names: Vec<String>,
+    col_types: Vec<Type>,
+    array_mode: bool,
+    raw_text_output: bool,
+    max_response_bytes: usize,
+    retain_rows: bool,
+    buf: Vec<u8>,
+    out_rows: Vec<Value>,
+    rows_seen: u64,
+}
+
+impl NeonRowEncoder {
+    fn begin(
+        columns: &[Column],
+        array_mode: bool,
+        raw_text_output: bool,
+        max_response_bytes: usize,
+        retain_rows: bool,
+    ) -> Result<Self, String> {
+        let fields: Vec<NeonField> = columns
+            .iter()
+            .map(|c| NeonField {
+                name: c.name().to_string(),
+                data_type_id: c.type_().oid(),
+                table_id: c.table_oid().unwrap_or(0),
+                column_id: c.column_id().unwrap_or(0),
+                data_type_size: type_size(c.type_()),
+                data_type_modifier: c.type_modifier(),
+                format: "text".to_string(),
+            })
+            .collect();
+        let col_names: Vec<String> = columns.iter().map(|c| c.name().to_string()).collect();
+        let col_types: Vec<Type> = columns.iter().map(|c| c.type_().clone()).collect();
+
+        let mut buf = Vec::with_capacity(256);
+        buf.extend_from_slice(br#"{"fields":"#);
+        serde_json::to_writer(&mut buf, &fields).map_err(|e| e.to_string())?;
+        if buf.len() > max_response_bytes {
             return Err("response too large".into());
         }
-        out_rows.push(encoded);
+        buf.extend_from_slice(br#","rows":["#);
+
+        Ok(Self {
+            fields,
+            columns_len: columns.len(),
+            col_names,
+            col_types,
+            array_mode,
+            raw_text_output,
+            max_response_bytes,
+            retain_rows,
+            buf,
+            out_rows: Vec::new(),
+            rows_seen: 0,
+        })
     }
 
-    let (command, row_count) = parse_command_tag(command_tag);
-    Ok(NeonQueryResult {
-        fields,
-        rows: out_rows,
-        command,
-        row_count,
-        row_as_array: array_mode,
-    })
+    fn row_count(&self) -> u64 {
+        self.rows_seen
+    }
+
+    fn push_row(&mut self, row: &Row) -> Result<(), String> {
+        if self.rows_seen > 0 {
+            self.buf.push(b',');
+        }
+        let encoded = encode_row_with_meta(
+            row,
+            self.columns_len,
+            &self.col_names,
+            &self.col_types,
+            self.array_mode,
+            self.raw_text_output,
+        )?;
+        serde_json::to_writer(&mut self.buf, &encoded).map_err(|e| e.to_string())?;
+        if self.buf.len() > self.max_response_bytes {
+            return Err("response too large".into());
+        }
+        if self.retain_rows {
+            self.out_rows.push(encoded);
+        }
+        self.rows_seen = self.rows_seen.saturating_add(1);
+        Ok(())
+    }
+
+    fn finish_with_command(
+        mut self,
+        command: String,
+        row_count: Option<i64>,
+    ) -> Result<EncodedQuery, String> {
+        use std::io::Write;
+        self.buf.extend_from_slice(br#"],"command":"#);
+        serde_json::to_writer(&mut self.buf, &command).map_err(|e| e.to_string())?;
+        self.buf.extend_from_slice(br#","rowCount":"#);
+        match row_count {
+            Some(n) => write!(&mut self.buf, "{n}").map_err(|e| e.to_string())?,
+            None => self.buf.extend_from_slice(b"null"),
+        }
+        self.buf.extend_from_slice(br#","rowAsArray":"#);
+        self.buf
+            .extend_from_slice(if self.array_mode { b"true" } else { b"false" });
+        self.buf.push(b'}');
+        if self.buf.len() > self.max_response_bytes {
+            return Err("response too large".into());
+        }
+        Ok(EncodedQuery {
+            result: NeonQueryResult {
+                fields: self.fields,
+                rows: self.out_rows,
+                command,
+                row_count,
+                row_as_array: self.array_mode,
+            },
+            neon_json: self.buf,
+        })
+    }
+}
+
+fn encode_row_with_meta(
+    row: &Row,
+    columns_len: usize,
+    col_names: &[String],
+    col_types: &[Type],
+    array_mode: bool,
+    raw_text_output: bool,
+) -> Result<Value, String> {
+    debug_assert_eq!(columns_len, col_names.len());
+    debug_assert_eq!(columns_len, col_types.len());
+    if array_mode {
+        let mut arr = Vec::with_capacity(columns_len);
+        for (i, ty) in col_types.iter().enumerate().take(columns_len) {
+            arr.push(encode_row_value(row, i, ty, raw_text_output)?);
+        }
+        Ok(Value::Array(arr))
+    } else {
+        let mut map = serde_json::Map::new();
+        for (i, (name, ty)) in col_names
+            .iter()
+            .zip(col_types.iter())
+            .enumerate()
+            .take(columns_len)
+        {
+            map.insert(name.clone(), encode_row_value(row, i, ty, raw_text_output)?);
+        }
+        Ok(Value::Object(map))
+    }
+}
+
+/// Encode a native `/v1/query` envelope from an existing result without cloning
+/// object rows (array-mode results are converted once).
+pub fn encode_native_json(result: &NeonQueryResult) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+
+    let owned_rows: Option<Vec<Value>> = if result.row_as_array {
+        Some(
+            result
+                .rows
+                .iter()
+                .map(|row| match row {
+                    Value::Array(arr) => {
+                        let mut map = serde_json::Map::new();
+                        for (i, field) in result.fields.iter().enumerate() {
+                            map.insert(
+                                field.name.clone(),
+                                arr.get(i).cloned().unwrap_or(Value::Null),
+                            );
+                        }
+                        Value::Object(map)
+                    }
+                    other => other.clone(),
+                })
+                .collect(),
+        )
+    } else {
+        None
+    };
+    let rows: &[Value] = match &owned_rows {
+        Some(v) => v.as_slice(),
+        None => result.rows.as_slice(),
+    };
+
+    let mut buf = Vec::with_capacity(64 + rows.len().saturating_mul(32));
+    buf.extend_from_slice(br#"{"rows":"#);
+    serde_json::to_writer(&mut buf, rows).map_err(|e| e.to_string())?;
+    buf.extend_from_slice(br#","rowCount":"#);
+    match result.row_count {
+        Some(n) => write!(&mut buf, "{n}").map_err(|e| e.to_string())?,
+        None => buf.extend_from_slice(b"null"),
+    }
+    buf.extend_from_slice(br#","command":"#);
+    serde_json::to_writer(&mut buf, &result.command).map_err(|e| e.to_string())?;
+    buf.extend_from_slice(br#","fields":"#);
+    serde_json::to_writer(&mut buf, &result.fields).map_err(|e| e.to_string())?;
+    buf.push(b'}');
+    Ok(buf)
 }
 
 pub fn encode_row_value(
@@ -130,8 +413,8 @@ pub fn encode_row_value(
             let v: Option<i16> = row.try_get(idx).map_err(|e| e.to_string())?;
             Ok(match v {
                 None => Value::Null,
-                Some(n) if raw_text_output => Value::String(n.to_string()),
-                Some(n) => json!(n),
+                Some(n) if raw_text_output => Value::String(itoa_i64(i64::from(n))),
+                Some(n) => Value::Number(Number::from(n)),
             })
         }
         23 => {
@@ -139,8 +422,8 @@ pub fn encode_row_value(
             let v: Option<i32> = row.try_get(idx).map_err(|e| e.to_string())?;
             Ok(match v {
                 None => Value::Null,
-                Some(n) if raw_text_output => Value::String(n.to_string()),
-                Some(n) => json!(n),
+                Some(n) if raw_text_output => Value::String(itoa_i64(i64::from(n))),
+                Some(n) => Value::Number(Number::from(n)),
             })
         }
         20 => {
@@ -148,7 +431,7 @@ pub fn encode_row_value(
             let v: Option<i64> = row.try_get(idx).map_err(|e| e.to_string())?;
             Ok(match v {
                 None => Value::Null,
-                Some(n) => Value::String(n.to_string()),
+                Some(n) => Value::String(itoa_i64(n)),
             })
         }
         700 => {
@@ -157,7 +440,7 @@ pub fn encode_row_value(
             Ok(match v {
                 None => Value::Null,
                 Some(n) if raw_text_output => Value::String(float32_to_pg_text(n)),
-                Some(n) if n.is_finite() => json!(n),
+                Some(n) if n.is_finite() => number_from_f64(f64::from(n)),
                 Some(n) => Value::String(float32_to_pg_text(n)),
             })
         }
@@ -167,7 +450,7 @@ pub fn encode_row_value(
             Ok(match v {
                 None => Value::Null,
                 Some(n) if raw_text_output => Value::String(float_to_pg_text(n)),
-                Some(n) if n.is_finite() => json!(n),
+                Some(n) if n.is_finite() => number_from_f64(n),
                 Some(n) => Value::String(float_to_pg_text(n)),
             })
         }
@@ -185,8 +468,8 @@ pub fn encode_row_value(
                 let v: Option<u32> = row.try_get(idx).map_err(|e| e.to_string())?;
                 return Ok(match v {
                     None => Value::Null,
-                    Some(n) if raw_text_output => Value::String(n.to_string()),
-                    Some(n) => json!(n),
+                    Some(n) if raw_text_output => Value::String(itoa_u64(u64::from(n))),
+                    Some(n) => Value::Number(Number::from(n)),
                 });
             }
             let v: Option<String> = row.try_get(idx).map_err(|e| e.to_string())?;
@@ -299,31 +582,31 @@ fn encode_array(
         }),
         21 => encode_vec_opt::<i16, _>(row, idx, raw_text_output, |n| {
             if raw_text_output {
-                Value::String(n.to_string())
+                Value::String(itoa_i64(i64::from(n)))
             } else {
-                json!(n)
+                Value::Number(Number::from(n))
             }
         }),
         23 => encode_vec_opt::<i32, _>(row, idx, raw_text_output, |n| {
             if raw_text_output {
-                Value::String(n.to_string())
+                Value::String(itoa_i64(i64::from(n)))
             } else {
-                json!(n)
+                Value::Number(Number::from(n))
             }
         }),
-        20 => encode_vec_opt::<i64, _>(row, idx, raw_text_output, |n| Value::String(n.to_string())),
+        20 => encode_vec_opt::<i64, _>(row, idx, raw_text_output, |n| Value::String(itoa_i64(n))),
         700 => encode_vec_opt::<f32, _>(row, idx, raw_text_output, |n| {
             if raw_text_output || !n.is_finite() {
                 Value::String(float32_to_pg_text(n))
             } else {
-                json!(n)
+                number_from_f64(f64::from(n))
             }
         }),
         701 => encode_vec_opt::<f64, _>(row, idx, raw_text_output, |n| {
             if raw_text_output || !n.is_finite() {
                 Value::String(float_to_pg_text(n))
             } else {
-                json!(n)
+                number_from_f64(n)
             }
         }),
         25 | 1043 | 1042 | 19 => {
@@ -368,28 +651,23 @@ where
     })
 }
 
-fn encode_row(
-    row: &Row,
-    columns: &[Column],
-    array_mode: bool,
-    raw_text_output: bool,
-) -> Result<Value, String> {
-    if array_mode {
-        let mut arr = Vec::with_capacity(columns.len());
-        for (i, col) in columns.iter().enumerate() {
-            arr.push(encode_row_value(row, i, col.type_(), raw_text_output)?);
-        }
-        Ok(Value::Array(arr))
-    } else {
-        let mut map = serde_json::Map::new();
-        for (i, col) in columns.iter().enumerate() {
-            map.insert(
-                col.name().to_string(),
-                encode_row_value(row, i, col.type_(), raw_text_output)?,
-            );
-        }
-        Ok(Value::Object(map))
-    }
+#[inline]
+fn itoa_i64(n: i64) -> String {
+    let mut buf = itoa::Buffer::new();
+    buf.format(n).to_string()
+}
+
+#[inline]
+fn itoa_u64(n: u64) -> String {
+    let mut buf = itoa::Buffer::new();
+    buf.format(n).to_string()
+}
+
+#[inline]
+fn number_from_f64(n: f64) -> Value {
+    Number::from_f64(n)
+        .map(Value::Number)
+        .unwrap_or(Value::Null)
 }
 
 fn bytea_to_pg_text(b: &[u8]) -> String {

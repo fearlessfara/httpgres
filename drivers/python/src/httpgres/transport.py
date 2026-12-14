@@ -160,7 +160,14 @@ class HttpTransport:
         self.connection_string = connection_string
         self.endpoint = resolve_endpoint(connection_string, endpoint)
         self.timeout = timeout
-        self._client = client or httpx.Client(timeout=timeout)
+        self._client = client or httpx.Client(
+            timeout=timeout,
+            limits=httpx.Limits(
+                max_keepalive_connections=8,
+                max_connections=16,
+                keepalive_expiry=90.0,
+            ),
+        )
         self._owns_client = client is None
 
     def close(self) -> None:
@@ -253,7 +260,14 @@ class AsyncHttpTransport:
         self.connection_string = connection_string
         self.endpoint = resolve_endpoint(connection_string, endpoint)
         self.timeout = timeout
-        self._client = client or httpx.AsyncClient(timeout=timeout)
+        self._client = client or httpx.AsyncClient(
+            timeout=timeout,
+            limits=httpx.Limits(
+                max_keepalive_connections=8,
+                max_connections=16,
+                keepalive_expiry=90.0,
+            ),
+        )
         self._owns_client = client is None
 
     async def aclose(self) -> None:

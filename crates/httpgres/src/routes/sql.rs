@@ -215,6 +215,7 @@ async fn handle_sql_inner(
                 array_mode,
                 neon_headers.raw_text_output,
                 state.max_response_bytes,
+                false, // Neon path only needs JSON bytes
                 deadline,
                 &tls,
             )
@@ -235,6 +236,7 @@ async fn handle_sql_inner(
                 neon_headers.raw_text_output,
                 state.max_response_bytes,
                 state.max_batch_queries,
+                false, // Neon path only needs JSON bytes
                 deadline,
                 &tls,
             )

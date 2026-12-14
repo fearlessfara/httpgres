@@ -200,7 +200,11 @@ impl ClientBuilder {
             .use_rustls_tls()
             .timeout(self.timeout)
             .connect_timeout(self.connect_timeout)
-            .pool_max_idle_per_host(4)
+            // Persistent keep-alive pool for warm serverless / multi-query reuse.
+            .pool_max_idle_per_host(8)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(60))
+            .http2_keep_alive_interval(Duration::from_secs(30))
             .danger_accept_invalid_certs(self.danger_accept_invalid_certs)
             .build()
             .map_err(Error::Http)?;

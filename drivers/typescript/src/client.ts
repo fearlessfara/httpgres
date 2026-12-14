@@ -178,6 +178,14 @@ export function httpgres(
 
   const endpoint = resolveEndpoint(connectionString, options.endpoint);
   const fetchImpl: FetchLike = options.fetch ?? globalThis.fetch.bind(globalThis);
+  // Reused across warm requests — avoid rebuilding static header objects.
+  const baseHeaders: Readonly<Record<string, string>> = {
+    "content-type": "application/json",
+    "Neon-Connection-String": connectionString,
+    "Neon-Raw-Text-Output": "true",
+    "Neon-Array-Mode": "true",
+    "Neon-Pool-Opt-In": "true",
+  };
 
   async function execute(
     data: ParameterizedQuery | SqlTemplate | Array<ParameterizedQuery | SqlTemplate>,
@@ -200,13 +208,7 @@ export function httpgres(
       options.fullResults ??
       false;
 
-    const headers: Record<string, string> = {
-      "content-type": "application/json",
-      "Neon-Connection-String": connectionString,
-      "Neon-Raw-Text-Output": "true",
-      "Neon-Array-Mode": "true",
-      "Neon-Pool-Opt-In": "true",
-    };
+    const headers: Record<string, string> = { ...baseHeaders };
 
     if (isBatch) {
       const isolation =

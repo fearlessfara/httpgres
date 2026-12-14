@@ -10,6 +10,7 @@ use tokio_postgres::{Client, Config, NoTls, Statement};
 use tracing::{debug, warn};
 
 use crate::budget::{BudgetPermit, ConnectionBudget};
+use crate::stmt_cache::StmtLru;
 use crate::tls::UpstreamTls;
 
 #[derive(Debug, Clone)]
@@ -93,7 +94,7 @@ struct IdleConn {
     created_at: Instant,
     last_used: Instant,
     /// Prepared statements survive light recycle (no DISCARD ALL).
-    stmts: HashMap<String, Statement>,
+    stmts: StmtLru,
     /// Held for the full physical lifetime of this connection (including idle).
     pool_permit: OwnedSemaphorePermit,
     global: BudgetPermit,
@@ -125,9 +126,12 @@ pub struct PooledClient {
     manager: Arc<PoolManagerInner>,
     pool_permit: Option<OwnedSemaphorePermit>,
     global: Option<BudgetPermit>,
-    stmts: HashMap<String, Statement>,
+    stmts: StmtLru,
     /// When true, recycle must DISCARD ALL (session state may be dirty).
     session_dirty: bool,
+    /// When true, recycle must `ROLLBACK` (open/aborted txn or cancel). Clean
+    /// single-statement success paths leave this false to skip a round-trip.
+    needs_rollback: bool,
 }
 
 impl PooledClient {
@@ -143,29 +147,44 @@ impl PooledClient {
     /// Mark the session as needing a full `DISCARD ALL` on recycle.
     pub fn mark_dirty(&mut self) {
         self.session_dirty = true;
+        self.needs_rollback = true;
     }
 
     pub fn is_dirty(&self) -> bool {
         self.session_dirty
     }
 
-    /// Prepare with a per-connection cache (survives light recycle).
+    /// Mark that recycle must issue `ROLLBACK` (batch txn / cancel / unsure).
+    pub fn mark_needs_rollback(&mut self) {
+        self.needs_rollback = true;
+    }
+
+    pub fn clear_needs_rollback(&mut self) {
+        self.needs_rollback = false;
+    }
+
+    /// Prepare with a per-connection LRU cache (survives light recycle).
     pub async fn prepare_cached(&mut self, sql: &str) -> Result<Statement, PoolError> {
         if let Some(stmt) = self.stmts.get(sql) {
             metrics::counter!("httpgres_stmt_cache_total", "result" => "hit").increment(1);
-            return Ok(stmt.clone());
+            return Ok(stmt);
         }
         metrics::counter!("httpgres_stmt_cache_total", "result" => "miss").increment(1);
         let max = self.manager.config.max_cached_statements.max(1);
-        if self.stmts.len() >= max {
-            self.stmts.clear();
-        }
         let stmt = self
             .client()
             .prepare(sql)
             .await
             .map_err(PoolError::Postgres)?;
-        self.stmts.insert(sql.to_string(), stmt.clone());
+        if self
+            .stmts
+            .insert(sql.to_string(), stmt.clone(), max)
+            .is_some()
+        {
+            // Evicted handle is dropped; server-side prepare is cleared on
+            // DISCARD ALL / connection close (bounded by max_cached_statements).
+            metrics::counter!("httpgres_stmt_cache_total", "result" => "evict").increment(1);
+        }
         Ok(stmt)
     }
 }
@@ -183,10 +202,20 @@ impl Drop for PooledClient {
         let created_at = self.created_at;
         let stmts = std::mem::take(&mut self.stmts);
         let dirty = self.session_dirty;
+        let needs_rollback = self.needs_rollback;
         pool.active.fetch_sub(1, Ordering::Relaxed);
         tokio::spawn(async move {
             manager
-                .recycle(pool, client, created_at, pool_permit, global, stmts, dirty)
+                .recycle(
+                    pool,
+                    client,
+                    created_at,
+                    pool_permit,
+                    global,
+                    stmts,
+                    dirty,
+                    needs_rollback,
+                )
                 .await;
         });
     }
@@ -303,6 +332,7 @@ impl PoolManager {
             global: Some(conn.global),
             stmts: conn.stmts,
             session_dirty: false,
+            needs_rollback: false,
         })
     }
 
@@ -346,8 +376,9 @@ impl PoolManager {
                     manager: Arc::clone(&self.inner),
                     pool_permit: Some(pool_permit),
                     global: Some(global),
-                    stmts: HashMap::new(),
+                    stmts: StmtLru::new(),
                     session_dirty: false,
+                    needs_rollback: false,
                 }))
             }
             Err(e) => {
@@ -399,7 +430,7 @@ impl PoolManager {
                         client,
                         created_at: Instant::now(),
                         last_used: Instant::now(),
-                        stmts: HashMap::new(),
+                        stmts: StmtLru::new(),
                         pool_permit,
                         global,
                     },
@@ -454,7 +485,7 @@ impl PoolManager {
                 client,
                 created_at: Instant::now(),
                 last_used: Instant::now(),
-                stmts: HashMap::new(),
+                stmts: StmtLru::new(),
                 pool_permit,
                 global,
             },
@@ -524,7 +555,7 @@ impl PoolManager {
                                 client,
                                 created_at: Instant::now(),
                                 last_used: Instant::now(),
-                                stmts: HashMap::new(),
+                                stmts: StmtLru::new(),
                                 pool_permit,
                                 global,
                             },
@@ -652,8 +683,9 @@ impl PoolManagerInner {
         created_at: Instant,
         pool_permit: OwnedSemaphorePermit,
         global: BudgetPermit,
-        mut stmts: HashMap<String, Statement>,
+        mut stmts: StmtLru,
         dirty: bool,
+        needs_rollback: bool,
     ) {
         if client.is_closed() {
             pool.idle_notify.notify_waiters();
@@ -665,13 +697,16 @@ impl PoolManagerInner {
             return;
         }
 
-        // Always ROLLBACK first (clears aborted transactions). DISCARD ALL is
-        // reserved for dirty sessions so prepared-statement caches survive the
-        // common HTTP SELECT/DML path.
-        if let Err(e) = client.batch_execute("ROLLBACK").await {
-            debug!(error = %e, "rollback before recycle failed");
-            pool.idle_notify.notify_waiters();
-            return;
+        // ROLLBACK when the checkout may have left an open/aborted transaction
+        // (batch, cancel, dirty session). Clean single-statement success paths
+        // skip the round-trip. DISCARD ALL remains reserved for dirty sessions
+        // so prepared-statement caches survive the common HTTP SELECT/DML path.
+        if dirty || needs_rollback {
+            if let Err(e) = client.batch_execute("ROLLBACK").await {
+                debug!(error = %e, "rollback before recycle failed");
+                pool.idle_notify.notify_waiters();
+                return;
+            }
         }
 
         if dirty {
@@ -694,8 +729,11 @@ impl PoolManagerInner {
                 pool.idle_notify.notify_waiters();
                 return;
             }
-        } else {
+        } else if needs_rollback {
             metrics::counter!("httpgres_pool_recycle_total", "mode" => "light").increment(1);
+        } else {
+            metrics::counter!("httpgres_pool_recycle_total", "mode" => "light_skip_rollback")
+                .increment(1);
         }
 
         let mut idle = pool.idle.lock().await;

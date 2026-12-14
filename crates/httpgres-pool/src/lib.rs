@@ -10,6 +10,7 @@ mod manager;
 mod params;
 mod row;
 mod session;
+mod stmt_cache;
 mod tls;
 
 pub use budget::{BudgetPermit, ConnectionBudget};
@@ -17,6 +18,9 @@ pub use execute::{
     BatchResponse, CancelOnDrop, ExecuteError, QueryExecutor, QueryOutcome, QueryResponse,
 };
 pub use manager::{PoolConfig, PoolError, PoolManager, PooledClient, UpstreamConfig};
-pub use row::{encode_row_value, result_from_rows, result_from_rows_bounded};
+pub use row::{
+    encode_from_row_stream, encode_native_json, encode_row_value, result_from_rows,
+    result_from_rows_bounded, result_from_rows_encoded, EncodedQuery, StreamEncodeError,
+};
 pub use session::sql_may_dirty_session;
 pub use tls::{cancel_with_tls, TlsConfigError, UpstreamSslMode, UpstreamTls};

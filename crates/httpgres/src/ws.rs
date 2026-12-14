@@ -21,7 +21,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
-use bytes::{Buf, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 use futures_util::{SinkExt, StreamExt};
 use httpgres_pool::{BudgetPermit, ConnectionBudget};
 use serde::Deserialize;
@@ -415,15 +415,19 @@ async fn pipe(
     let activity = Arc::clone(&last_activity);
     let out_tx_tcp = out_tx.clone();
     let tcp_to_ws = async {
-        let mut tcp_buf = vec![0u8; 64 * 1024];
+        // Reusable read buffer; each WS frame takes an owned Bytes copy of the
+        // filled prefix (no intermediate Vec via to_vec).
+        let mut tcp_buf = BytesMut::with_capacity(64 * 1024);
         loop {
-            let n = tcp_read.read(&mut tcp_buf).await?;
+            tcp_buf.resize(64 * 1024, 0);
+            let n = tcp_read.read(&mut tcp_buf[..]).await?;
             if n == 0 {
                 let _ = out_tx_tcp.send(Message::Close(None)).await;
                 break;
             }
+            let frame: Bytes = Bytes::copy_from_slice(&tcp_buf[..n]);
             out_tx_tcp
-                .send(Message::Binary(tcp_buf[..n].to_vec().into()))
+                .send(Message::Binary(frame))
                 .await
                 .map_err(|_| anyhow::anyhow!("websocket writer closed"))?;
             activity.store(now_ms(), Ordering::Relaxed);

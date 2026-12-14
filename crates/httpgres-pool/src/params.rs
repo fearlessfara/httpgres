@@ -5,16 +5,19 @@ use std::error::Error;
 use tokio_postgres::types::{to_sql_checked, Format, IsNull, ToSql, Type};
 
 /// Bind a JSON/text parameter the way Neon does: always text format, any PG type.
-#[derive(Debug, Clone)]
-pub struct AnyTextParam(pub Option<String>);
+///
+/// Borrows the parameter text so hot paths do not clone `String`s into a second
+/// owned buffer before Bind.
+#[derive(Debug, Clone, Copy)]
+pub struct AnyTextParam<'a>(pub Option<&'a str>);
 
-impl ToSql for AnyTextParam {
+impl<'a> ToSql for AnyTextParam<'a> {
     fn to_sql(
         &self,
         _ty: &Type,
         out: &mut BytesMut,
     ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
-        match &self.0 {
+        match self.0 {
             None => Ok(IsNull::Yes),
             Some(s) => {
                 out.extend_from_slice(s.as_bytes());

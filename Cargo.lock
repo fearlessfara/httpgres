@@ -993,6 +993,7 @@ version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "bytes",
  "clap",
  "criterion",
  "futures-util",
@@ -1058,7 +1059,9 @@ dependencies = [
  "blake3",
  "bytes",
  "chrono",
+ "futures-util",
  "httpgres-protocol",
+ "itoa",
  "metrics",
  "postgres-protocol",
  "rustls",

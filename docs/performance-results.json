@@ -1,0 +1,377 @@
+{
+  "config": {
+    "concurrency": [
+      1
+    ],
+    "gateway": "http://127.0.0.1:8080",
+    "iterations_per_worker_default": 100,
+    "pg": "127.0.0.1:5432",
+    "pgbouncer": "127.0.0.1:0",
+    "suite": "core",
+    "workloads": [
+      "select_1",
+      "param_select",
+      "prep_cache_hit",
+      "rows_100",
+      "batch_10",
+      "types_mixed"
+    ]
+  },
+  "generated_at_utc": "unix:1797264923",
+  "host": {
+    "arch": "x86_64",
+    "cpus": 4,
+    "os": "linux"
+  },
+  "results": [
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 5442,
+      "init_time_us": 0,
+      "iterations_per_worker": 100,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 12701.10291297255,
+      "resources": {
+        "gateway_cpu_jiffies": 1,
+        "gateway_rss_kb": 9320
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.007873332,
+      "warm": {
+        "max_us": 174,
+        "mean_us": 74,
+        "min_us": 66,
+        "p50_us": 71,
+        "p95_us": 86,
+        "p999_us": 174,
+        "p99_us": 147,
+        "samples": 100
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 313,
+      "init_time_us": 0,
+      "iterations_per_worker": 100,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 13446.538847454127,
+      "resources": {
+        "gateway_cpu_jiffies": 1,
+        "gateway_rss_kb": 9380
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.007436858,
+      "warm": {
+        "max_us": 121,
+        "mean_us": 72,
+        "min_us": 64,
+        "p50_us": 70,
+        "p95_us": 81,
+        "p999_us": 121,
+        "p99_us": 113,
+        "samples": 100
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 393,
+      "init_time_us": 0,
+      "iterations_per_worker": 100,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 13291.53235019413,
+      "resources": {
+        "gateway_cpu_jiffies": 2,
+        "gateway_rss_kb": 9404
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.007523587,
+      "warm": {
+        "max_us": 116,
+        "mean_us": 72,
+        "min_us": 67,
+        "p50_us": 70,
+        "p95_us": 79,
+        "p999_us": 116,
+        "p99_us": 90,
+        "samples": 100
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 182,
+      "init_time_us": 0,
+      "iterations_per_worker": 100,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 11603.504536854238,
+      "resources": {
+        "gateway_cpu_jiffies": 2,
+        "gateway_rss_kb": 9412
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.008618086,
+      "warm": {
+        "max_us": 558,
+        "mean_us": 84,
+        "min_us": 67,
+        "p50_us": 75,
+        "p95_us": 107,
+        "p999_us": 558,
+        "p99_us": 217,
+        "samples": 100
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 415,
+      "init_time_us": 0,
+      "iterations_per_worker": 100,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 8885.349755355222,
+      "resources": {
+        "gateway_cpu_jiffies": 3,
+        "gateway_rss_kb": 9440
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.011254481,
+      "warm": {
+        "max_us": 1515,
+        "mean_us": 110,
+        "min_us": 65,
+        "p50_us": 74,
+        "p95_us": 180,
+        "p999_us": 1515,
+        "p99_us": 601,
+        "samples": 100
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 204,
+      "init_time_us": 0,
+      "iterations_per_worker": 100,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 14382.893331860525,
+      "resources": {
+        "gateway_cpu_jiffies": 3,
+        "gateway_rss_kb": 9456
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.006952704,
+      "warm": {
+        "max_us": 107,
+        "mean_us": 68,
+        "min_us": 64,
+        "p50_us": 65,
+        "p95_us": 77,
+        "p999_us": 107,
+        "p99_us": 83,
+        "samples": 100
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 393,
+      "init_time_us": 0,
+      "iterations_per_worker": 100,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 10083.154769065002,
+      "resources": {
+        "gateway_cpu_jiffies": 4,
+        "gateway_rss_kb": 9464
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.009917531,
+      "warm": {
+        "max_us": 152,
+        "mean_us": 97,
+        "min_us": 88,
+        "p50_us": 97,
+        "p95_us": 105,
+        "p999_us": 152,
+        "p99_us": 132,
+        "samples": 100
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 271,
+      "init_time_us": 0,
+      "iterations_per_worker": 100,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 9425.208379575763,
+      "resources": {
+        "gateway_cpu_jiffies": 5,
+        "gateway_rss_kb": 9536
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.010609845,
+      "warm": {
+        "max_us": 123,
+        "mean_us": 104,
+        "min_us": 94,
+        "p50_us": 104,
+        "p95_us": 115,
+        "p999_us": 123,
+        "p99_us": 120,
+        "samples": 100
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 734,
+      "init_time_us": 0,
+      "iterations_per_worker": 100,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 2848.660035897674,
+      "resources": {
+        "gateway_cpu_jiffies": 6,
+        "gateway_rss_kb": 9572
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.035104224,
+      "warm": {
+        "max_us": 566,
+        "mean_us": 345,
+        "min_us": 307,
+        "p50_us": 338,
+        "p95_us": 410,
+        "p999_us": 566,
+        "p99_us": 460,
+        "samples": 100
+      },
+      "workload": "batch_10"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 558,
+      "init_time_us": 0,
+      "iterations_per_worker": 100,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 2635.187628784913,
+      "resources": {
+        "gateway_cpu_jiffies": 9,
+        "gateway_rss_kb": 9620
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.037947962,
+      "warm": {
+        "max_us": 676,
+        "mean_us": 371,
+        "min_us": 312,
+        "p50_us": 346,
+        "p95_us": 552,
+        "p999_us": 676,
+        "p99_us": 595,
+        "samples": 100
+      },
+      "workload": "batch_10"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 478,
+      "init_time_us": 0,
+      "iterations_per_worker": 100,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 12459.123174255663,
+      "resources": {
+        "gateway_cpu_jiffies": 9,
+        "gateway_rss_kb": 9620
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.008026247,
+      "warm": {
+        "max_us": 137,
+        "mean_us": 78,
+        "min_us": 71,
+        "p50_us": 75,
+        "p95_us": 91,
+        "p999_us": 137,
+        "p99_us": 120,
+        "samples": 100
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 226,
+      "init_time_us": 0,
+      "iterations_per_worker": 100,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 13303.428998734711,
+      "resources": {
+        "gateway_cpu_jiffies": 9,
+        "gateway_rss_kb": 9632
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.007516859,
+      "warm": {
+        "max_us": 128,
+        "mean_us": 73,
+        "min_us": 68,
+        "p50_us": 71,
+        "p95_us": 80,
+        "p999_us": 128,
+        "p99_us": 110,
+        "samples": 100
+      },
+      "workload": "types_mixed"
+    }
+  ],
+  "skipped": []
+}
