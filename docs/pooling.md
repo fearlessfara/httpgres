@@ -30,7 +30,7 @@ Details: [ADR 0003](adr/0003-identity-isolated-pooling.md).
 
 ## Hot-path recycling (v0.3)
 
-On checkout return the gateway always issues `ROLLBACK`. A full `DISCARD ALL` (and timeout restore) runs only when the request may have dirtied session state (`SET`, `LISTEN`, `CREATE TEMP`, …). Clean SELECT/DML checkouts keep the per-connection prepared-statement cache so warm HTTP queries avoid a Parse round-trip.
+On checkout return the gateway **always** issues `ROLLBACK` (never skipped based on SQL-keyword heuristics). Light recycle also runs `pg_advisory_unlock_all()` so session advisory locks taken via user functions cannot leak. A full `DISCARD ALL` (and timeout restore) runs when the request may have dirtied broader session state (`SET`, `LISTEN`, `CREATE TEMP`, `CALL`/`DO`, …). Clean SELECT/DML checkouts keep the per-connection prepared-statement cache so warm HTTP queries avoid a Parse round-trip.
 
 ## Request behaviour
 

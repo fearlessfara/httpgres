@@ -770,16 +770,17 @@ impl PoolManagerInner {
             return;
         }
 
-        // ROLLBACK when the checkout may have left an open/aborted transaction
-        // (batch, cancel, dirty session). Clean single-statement success paths
-        // skip the round-trip. DISCARD ALL remains reserved for dirty sessions
-        // so prepared-statement caches survive the common HTTP SELECT/DML path.
-        if dirty || needs_rollback {
-            if let Err(e) = client.batch_execute("ROLLBACK").await {
-                debug!(error = %e, "rollback before recycle failed");
-                pool.idle_notify.notify_waiters();
-                return;
-            }
+        // Always ROLLBACK on recycle. Do not trust SQL-keyword heuristics to skip
+        // it: functions/procs, aborted txns, cancel, and indirect state can leave
+        // an open or aborted transaction that a "clean" SELECT path would miss.
+        // `needs_rollback` remains for metrics / callers that mark uncertainty;
+        // DISCARD ALL stays reserved for dirty sessions so prepared-statement
+        // caches survive the common HTTP SELECT/DML path.
+        let _ = needs_rollback;
+        if let Err(e) = client.batch_execute("ROLLBACK").await {
+            debug!(error = %e, "rollback before recycle failed");
+            pool.idle_notify.notify_waiters();
+            return;
         }
 
         if dirty {
@@ -802,11 +803,19 @@ impl PoolManagerInner {
                 pool.idle_notify.notify_waiters();
                 return;
             }
-        } else if needs_rollback {
-            metrics::counter!("httpgres_pool_recycle_total", "mode" => "light").increment(1);
         } else {
-            metrics::counter!("httpgres_pool_recycle_total", "mode" => "light_skip_rollback")
-                .increment(1);
+            // Light recycle keeps the prepared-statement cache, but session
+            // advisory locks survive ROLLBACK and are invisible when taken via
+            // user functions. HTTP checkouts must not leak them across requests.
+            if let Err(e) = client
+                .batch_execute("SELECT pg_advisory_unlock_all()")
+                .await
+            {
+                debug!(error = %e, "advisory unlock on light recycle failed");
+                pool.idle_notify.notify_waiters();
+                return;
+            }
+            metrics::counter!("httpgres_pool_recycle_total", "mode" => "light").increment(1);
         }
 
         let mut idle = pool.idle.lock().await;
