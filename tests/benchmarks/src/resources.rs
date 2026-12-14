@@ -54,7 +54,8 @@ pub fn discover_gateway_pid(listen_hint: &str) -> Option<u32> {
         let pid: u32 = ent.file_name().to_string_lossy().parse().ok()?;
         let cmdline = fs::read(ent.path().join("cmdline")).ok()?;
         let text = String::from_utf8_lossy(&cmdline);
-        if text.contains("httpgres") && (hint.is_empty() || text.contains(&hint) || text.contains("listen"))
+        if text.contains("httpgres")
+            && (hint.is_empty() || text.contains(&hint) || text.contains("listen"))
         {
             return Some(pid);
         }

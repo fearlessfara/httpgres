@@ -489,10 +489,7 @@ async fn run_prepared_on<C: GenericQuery>(
     retain_rows: bool,
 ) -> Result<crate::row::EncodedQuery, ExecuteError> {
     // Borrow parameter text — no second owned String buffer for Bind.
-    let owned: Vec<AnyTextParam<'_>> = params
-        .iter()
-        .map(|p| AnyTextParam(p.as_deref()))
-        .collect();
+    let owned: Vec<AnyTextParam<'_>> = params.iter().map(|p| AnyTextParam(p.as_deref())).collect();
     let param_refs: Vec<&(dyn ToSql + Sync)> =
         owned.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
 

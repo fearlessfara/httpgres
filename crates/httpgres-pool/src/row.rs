@@ -301,10 +301,7 @@ fn encode_row_with_meta(
             .enumerate()
             .take(columns_len)
         {
-            map.insert(
-                name.clone(),
-                encode_row_value(row, i, ty, raw_text_output)?,
-            );
+            map.insert(name.clone(), encode_row_value(row, i, ty, raw_text_output)?);
         }
         Ok(Value::Object(map))
     }
@@ -597,9 +594,7 @@ fn encode_array(
                 Value::Number(Number::from(n))
             }
         }),
-        20 => encode_vec_opt::<i64, _>(row, idx, raw_text_output, |n| {
-            Value::String(itoa_i64(n))
-        }),
+        20 => encode_vec_opt::<i64, _>(row, idx, raw_text_output, |n| Value::String(itoa_i64(n))),
         700 => encode_vec_opt::<f32, _>(row, idx, raw_text_output, |n| {
             if raw_text_output || !n.is_finite() {
                 Value::String(float32_to_pg_text(n))

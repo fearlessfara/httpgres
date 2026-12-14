@@ -405,8 +405,7 @@ pub fn parse_workload_list(s: &str) -> anyhow::Result<Vec<Workload>> {
     let mut out = Vec::new();
     for part in s.split(',') {
         let id = part.trim();
-        let w = workload_by_id(id)
-            .ok_or_else(|| anyhow::anyhow!("unknown workload id: {id}"))?;
+        let w = workload_by_id(id).ok_or_else(|| anyhow::anyhow!("unknown workload id: {id}"))?;
         out.push(w);
     }
     Ok(out)

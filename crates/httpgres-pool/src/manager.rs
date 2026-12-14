@@ -485,7 +485,7 @@ impl PoolManager {
                 client,
                 created_at: Instant::now(),
                 last_used: Instant::now(),
-                        stmts: StmtLru::new(),
+                stmts: StmtLru::new(),
                 pool_permit,
                 global,
             },

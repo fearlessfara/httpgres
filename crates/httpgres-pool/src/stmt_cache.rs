@@ -39,7 +39,12 @@ impl StmtLru {
 
     /// Insert, evicting the LRU entry if at capacity. Returns the evicted
     /// statement (if any) so the caller can DEALLOCATE when desired.
-    pub fn insert(&mut self, sql: String, stmt: Statement, max: usize) -> Option<(String, Statement)> {
+    pub fn insert(
+        &mut self,
+        sql: String,
+        stmt: Statement,
+        max: usize,
+    ) -> Option<(String, Statement)> {
         let max = max.max(1);
         if let Some(existing) = self.map.get_mut(&sql) {
             *existing = stmt;
@@ -67,7 +72,6 @@ impl StmtLru {
         self.map.insert(sql, stmt);
         evicted
     }
-
 }
 
 #[cfg(test)]

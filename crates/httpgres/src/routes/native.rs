@@ -291,12 +291,7 @@ async fn handle_query_inner(
                 },
             );
             with_no_store(
-                (
-                    StatusCode::OK,
-                    [("content-type", "application/json")],
-                    body,
-                )
-                    .into_response(),
+                (StatusCode::OK, [("content-type", "application/json")], body).into_response(),
             )
         }
         Err(err) => {

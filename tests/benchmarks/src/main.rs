@@ -20,10 +20,13 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::NoTls;
-use workloads::{suite_workloads, parse_workload_list, RequestShape, Workload};
+use workloads::{parse_workload_list, suite_workloads, RequestShape, Workload};
 
 #[derive(Debug, Parser)]
-#[command(name = "httpgres-bench", about = "HTTPgres transport/workload benchmarks")]
+#[command(
+    name = "httpgres-bench",
+    about = "HTTPgres transport/workload benchmarks"
+)]
 struct Args {
     #[arg(
         long,
@@ -253,11 +256,7 @@ async fn main() -> Result<()> {
     println!("  concurrency={:?}", concurrencies);
     println!(
         "  workloads={}",
-        workloads
-            .iter()
-            .map(|w| w.id)
-            .collect::<Vec<_>>()
-            .join(",")
+        workloads.iter().map(|w| w.id).collect::<Vec<_>>().join(",")
     );
     println!();
 
@@ -296,17 +295,9 @@ async fn main() -> Result<()> {
             }
 
             let conc_list: Vec<u32> = if workload.id == "pool_saturation" {
-                concurrencies
-                    .iter()
-                    .copied()
-                    .filter(|c| *c >= 32)
-                    .collect()
+                concurrencies.iter().copied().filter(|c| *c >= 32).collect()
             } else if workload.heavy {
-                concurrencies
-                    .iter()
-                    .copied()
-                    .filter(|c| *c <= 32)
-                    .collect()
+                concurrencies.iter().copied().filter(|c| *c <= 32).collect()
             } else {
                 concurrencies.clone()
             };
@@ -486,7 +477,9 @@ async fn run_one(
         Transport::Http2Neon => {
             run_http(env, true, transport, workload, concurrency, iterations).await
         }
-        Transport::NativeV1 => run_native_v1(env, transport, workload, concurrency, iterations).await,
+        Transport::NativeV1 => {
+            run_native_v1(env, transport, workload, concurrency, iterations).await
+        }
         Transport::OfficialClient => {
             run_official_client(env, transport, workload, concurrency, iterations).await
         }
@@ -496,7 +489,10 @@ async fn run_one(
     }
 }
 
-fn identity_for<'a>(env: &'a BenchEnv, workload: &Workload) -> (&'a str, &'a str, &'a str, &'a str) {
+fn identity_for<'a>(
+    env: &'a BenchEnv,
+    workload: &Workload,
+) -> (&'a str, &'a str, &'a str, &'a str) {
     if workload.alternate_identity {
         (
             env.user_b.as_str(),
@@ -524,7 +520,10 @@ fn rewrite_cache_miss(sql: &str, n: u64) -> String {
 
 fn rewrite_body_cache_miss(body: &serde_json::Value, n: u64) -> serde_json::Value {
     let mut body = body.clone();
-    if let Some(q) = body.get_mut("query").and_then(|v| v.as_str().map(|s| s.to_string())) {
+    if let Some(q) = body
+        .get_mut("query")
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+    {
         body["query"] = serde_json::Value::String(rewrite_cache_miss(&q, n));
     }
     body
@@ -562,8 +561,14 @@ async fn run_pg(
     let first_sql = rewrite_cache_miss(sql, 0);
     if prepared {
         let stmt = probe.prepare(&first_sql).await?;
-        exec_pg_once(&probe, Some(&stmt), &first_sql, workload.pg_param_count, &workload.body)
-            .await?;
+        exec_pg_once(
+            &probe,
+            Some(&stmt),
+            &first_sql,
+            workload.pg_param_count,
+            &workload.body,
+        )
+        .await?;
     } else {
         exec_pg_once(
             &probe,
@@ -758,8 +763,7 @@ async fn exec_pg_once(
     body: &serde_json::Value,
 ) -> Result<()> {
     let params = body_params(body, param_count);
-    let refs: Vec<&(dyn ToSql + Sync)> =
-        params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
+    let refs: Vec<&(dyn ToSql + Sync)> = params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
     if let Some(stmt) = stmt {
         let _ = client.query(stmt, &refs).await?;
     } else {
@@ -816,7 +820,10 @@ async fn run_http(
     let first_us = first_start.elapsed().as_micros() as u64;
     if workload.expect_error {
         if first_ok {
-            bail!("expected error for {} but first request succeeded", workload.id);
+            bail!(
+                "expected error for {} but first request succeeded",
+                workload.id
+            );
         }
     } else if !first_ok {
         bail!("first HTTP failed for {}", workload.id);
@@ -1125,7 +1132,11 @@ async fn run_official_client(
         .get("query")
         .and_then(|v| v.as_str())
         .unwrap_or("SELECT 1");
-    let params = workload.body.get("params").cloned().unwrap_or(json_empty_arr());
+    let params = workload
+        .body
+        .get("params")
+        .cloned()
+        .unwrap_or(json_empty_arr());
     let param_slice = params.as_array().cloned().unwrap_or_default();
 
     let first_start = Instant::now();
@@ -1163,7 +1174,9 @@ async fn run_official_client(
                 let n = counter.fetch_add(1, Ordering::Relaxed);
                 let q = rewrite_cache_miss(&sql, n);
                 let t0 = Instant::now();
-                let _ = client.query(if cache_miss { &q } else { &sql }, &param_slice).await?;
+                let _ = client
+                    .query(if cache_miss { &q } else { &sql }, &param_slice)
+                    .await?;
                 samples.push(t0.elapsed().as_nanos() as u64);
             }
             Ok::<_, anyhow::Error>(samples)
@@ -1211,7 +1224,15 @@ async fn run_official_batch(
     iterations: u32,
 ) -> Result<RunResult> {
     // Drive batch via raw HTTP to avoid client API mismatch; still labels as official path note.
-    let mut r = run_http(env, false, Transport::Http1Neon, workload, concurrency, iterations).await?;
+    let mut r = run_http(
+        env,
+        false,
+        Transport::Http1Neon,
+        workload,
+        concurrency,
+        iterations,
+    )
+    .await?;
     r.transport = transport.id().into();
     r.notes = vec!["batch via Neon POST /sql (official client batch parity path)".into()];
     Ok(r)
