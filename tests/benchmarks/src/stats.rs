@@ -31,21 +31,111 @@ pub struct ResourceSample {
     pub peak_rss_kb: Option<u64>,
 }
 
+/// Per-request outcome counters. Workers stay alive after failures; these are
+/// request-level (not worker-death) counts.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RequestCounters {
+    /// Requests started (timer armed).
+    pub attempted: u64,
+    /// Requests that finished with a transport-level outcome (HTTP response or
+    /// classified client/PG error). Always >= success + failed for HTTP paths.
+    pub completed: u64,
+    /// Outcomes counted as successes for latency/QPS (2xx, or expected errors).
+    pub success: u64,
+    /// Outcomes counted as failures.
+    pub failed: u64,
+}
+
+impl RequestCounters {
+    pub fn record_success(&mut self) {
+        self.attempted = self.attempted.saturating_add(1);
+        self.completed = self.completed.saturating_add(1);
+        self.success = self.success.saturating_add(1);
+    }
+
+    pub fn record_failure(&mut self) {
+        self.attempted = self.attempted.saturating_add(1);
+        self.completed = self.completed.saturating_add(1);
+        self.failed = self.failed.saturating_add(1);
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        self.attempted = self.attempted.saturating_add(other.attempted);
+        self.completed = self.completed.saturating_add(other.completed);
+        self.success = self.success.saturating_add(other.success);
+        self.failed = self.failed.saturating_add(other.failed);
+    }
+}
+
+/// Aggregate from one worker task (keeps going after request failures).
+#[derive(Debug, Default)]
+pub struct WorkerOutcome {
+    pub samples_ns: Vec<u64>,
+    pub counters: RequestCounters,
+    /// First few error messages for notes (root-cause breadcrumbs).
+    pub error_notes: Vec<String>,
+}
+
+impl WorkerOutcome {
+    pub fn push_success(&mut self, latency_ns: u64) {
+        self.counters.record_success();
+        self.samples_ns.push(latency_ns);
+    }
+
+    pub fn push_failure(&mut self, note: impl Into<String>) {
+        self.counters.record_failure();
+        if self.error_notes.len() < 2 {
+            self.error_notes.push(note.into());
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RunResult {
     pub transport: String,
     pub workload: String,
     pub concurrency: u32,
     pub iterations_per_worker: u32,
+    /// Wall-clock target for sustained runs (`--duration-secs`); 0 = iteration mode.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub duration_secs: u64,
     pub init_time_us: Option<u64>,
     pub first_query_us: Option<u64>,
     pub warm: LatencyStats,
+    /// Successful requests / wall_secs (not attempted).
     pub qps: f64,
     pub wall_secs: f64,
+    /// Deprecated alias of `failed` (kept for older consumers). Prefer
+    /// `attempted` / `completed` / `success` / `failed`.
     pub errors: u64,
+    pub attempted: u64,
+    pub completed: u64,
+    pub success: u64,
+    pub failed: u64,
+    /// Workers that were spawned for this run.
+    pub workers_started: u32,
+    /// Workers that returned after the measurement loop (including those with
+    /// only failures). Connection-setup failures that abort the worker early
+    /// still count once the task finishes.
+    pub workers_finished: u32,
+    /// `success / attempted` when attempted > 0.
+    pub success_rate: f64,
+    /// `warm.samples / (concurrency * iterations)` in iteration mode; null when
+    /// duration mode or iterations==0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_completion_pct: Option<f64>,
+    /// Observed sustained concurrency ≈ successful requests / (wall_secs /
+    /// mean latency) when samples exist; otherwise workers that produced ≥1
+    /// success.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sustained_concurrency: Option<f64>,
     pub expect_error: bool,
     pub resources: Option<ResourceSample>,
     pub notes: Vec<String>,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 pub fn percentile_us(sorted_ns: &[u64], p: f64) -> u64 {
