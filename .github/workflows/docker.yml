@@ -36,7 +36,7 @@ on:
         type: boolean
         default: false
       platforms:
-        description: "Buildx platforms"
+        description: "Unused (kept for callers); native matrix always builds linux/amd64 + linux/arm64"
         type: string
         default: "linux/amd64,linux/arm64"
 
@@ -90,13 +90,21 @@ jobs:
         run: |
           docker run --rm httpgres:ci-debug --help | head -n 20
 
-  # Manual / gated multi-arch prep. Push only when explicitly requested.
+  # Manual / gated multi-arch prep on native runners (no QEMU).
+  # Push only when explicitly requested; digests are merged in publish-multiarch.
   build-multiarch:
     if: github.event_name == 'workflow_dispatch' || inputs.release_version != ''
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - name: Log in to GHCR
         if: ${{ inputs.push }}
@@ -105,6 +113,107 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build runtime (no push)
+        if: ${{ !inputs.push }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          target: runtime
+          platforms: linux/${{ matrix.arch }}
+          push: false
+          load: true
+          tags: httpgres:ci-runtime-${{ matrix.arch }}
+          cache-from: type=gha,scope=httpgres-docker-${{ matrix.arch }}-runtime
+          cache-to: type=gha,scope=httpgres-docker-${{ matrix.arch }}-runtime,mode=max
+      - name: Smoke entrypoint (runtime, no push)
+        if: ${{ !inputs.push }}
+        run: |
+          docker run --rm "httpgres:ci-runtime-${{ matrix.arch }}" --help | head -n 20
+      - name: Build debug (no push)
+        if: ${{ !inputs.push }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          target: debug
+          platforms: linux/${{ matrix.arch }}
+          push: false
+          load: true
+          tags: httpgres:ci-debug-${{ matrix.arch }}
+          cache-from: type=gha,scope=httpgres-docker-${{ matrix.arch }}-debug
+          cache-to: type=gha,scope=httpgres-docker-${{ matrix.arch }}-debug,mode=max
+      - name: Smoke entrypoint (debug, no push)
+        if: ${{ !inputs.push }}
+        run: |
+          docker run --rm "httpgres:ci-debug-${{ matrix.arch }}" --help | head -n 20
+      - name: Build runtime (push by digest)
+        if: ${{ inputs.push }}
+        id: runtime
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          target: runtime
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=httpgres-docker-${{ matrix.arch }}-runtime
+          cache-to: type=gha,scope=httpgres-docker-${{ matrix.arch }}-runtime,mode=max
+      - name: Build debug (push by digest)
+        if: ${{ inputs.push }}
+        id: debug
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          target: debug
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=httpgres-docker-${{ matrix.arch }}-debug
+          cache-to: type=gha,scope=httpgres-docker-${{ matrix.arch }}-debug,mode=max
+      - name: Smoke-test published architecture images
+        if: ${{ inputs.push }}
+        env:
+          RUNTIME_DIGEST: ${{ steps.runtime.outputs.digest }}
+          DEBUG_DIGEST: ${{ steps.debug.outputs.digest }}
+        run: |
+          docker run --rm "$IMAGE_NAME@$RUNTIME_DIGEST" --help >/dev/null
+          docker run --rm "$IMAGE_NAME@$DEBUG_DIGEST" --help >/dev/null
+          mkdir digests
+          echo "$RUNTIME_DIGEST" > "digests/runtime-${{ matrix.arch }}"
+          echo "$DEBUG_DIGEST" > "digests/debug-${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.push }}
+        with:
+          name: image-digest-${{ matrix.arch }}
+          path: digests/*
+          if-no-files-found: error
+      - name: Note
+        if: ${{ !inputs.push }}
+        run: |
+          echo "Native ${{ matrix.arch }} runtime + debug builds completed without pushing."
+          echo "Re-run with push=true only after distribution is authorised."
+          echo "Docker Hub mirroring is prepared in docs/distribution.md but not wired."
+
+  # Merge per-arch digests into multi-arch manifests (push path only).
+  publish-multiarch:
+    if: ${{ (github.event_name == 'workflow_dispatch' || inputs.release_version != '') && inputs.push }}
+    needs: build-multiarch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-digest-*
+          path: digests
+          merge-multiple: true
       - name: Docker metadata (runtime)
         id: meta
         uses: docker/metadata-action@v5
@@ -125,33 +234,27 @@ jobs:
             type=sha,prefix=sha-
             type=raw,value=workflow-${{ github.run_id }}
             type=raw,value=${{ inputs.release_version }},enable=${{ inputs.release_version != '' }}
-      - name: Build multi-arch runtime
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          target: runtime
-          platforms: ${{ inputs.platforms }}
-          push: ${{ inputs.push }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Build multi-arch debug
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          target: debug
-          platforms: ${{ inputs.platforms }}
-          push: ${{ inputs.push }}
-          tags: ${{ steps.meta-debug.outputs.tags }}
-          labels: ${{ steps.meta-debug.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Note
-        if: ${{ !inputs.push }}
+      - name: Publish multi-architecture manifests
+        env:
+          RUNTIME_TAGS: ${{ steps.meta.outputs.tags }}
+          DEBUG_TAGS: ${{ steps.meta-debug.outputs.tags }}
         run: |
-          echo "Multi-arch runtime + debug builds completed without pushing."
-          echo "Re-run with push=true only after distribution is authorised."
-          echo "Docker Hub mirroring is prepared in docs/distribution.md but not wired."
+          set -euo pipefail
+          runtime_args=()
+          while IFS= read -r tag; do
+            [ -n "$tag" ] && runtime_args+=(--tag "$tag")
+          done <<< "$RUNTIME_TAGS"
+          docker buildx imagetools create "${runtime_args[@]}" \
+            "$IMAGE_NAME@$(cat digests/runtime-amd64)" \
+            "$IMAGE_NAME@$(cat digests/runtime-arm64)"
+
+          debug_args=()
+          while IFS= read -r tag; do
+            [ -n "$tag" ] && debug_args+=(--tag "$tag")
+          done <<< "$DEBUG_TAGS"
+          docker buildx imagetools create "${debug_args[@]}" \
+            "$IMAGE_NAME@$(cat digests/debug-amd64)" \
+            "$IMAGE_NAME@$(cat digests/debug-arm64)"
+
+          first_runtime=$(echo "$RUNTIME_TAGS" | head -n1)
+          docker buildx imagetools inspect "$first_runtime"
