@@ -11,7 +11,8 @@ Phase 0 baseline (frozen): [`performance-baseline.md`](performance-baseline.md) 
 | 0 | recorded | `quick-baseline` release lab; see baseline docs |
 | 1 | landed | Single-pass Neon JSON + native envelope without row clone; core re-bench below |
 | 2 | landed | `query_raw` row stream → incremental encode; drain on size limit; Db errors preserved |
-| 3–10 | pending | |
+| 3 | landed | Borrowed text params; Neon path skips retaining structured row Values |
+| 4–10 | pending | |
 
 ## Phase 1 vs Phase 0 (core suite, measured)
 
@@ -42,3 +43,13 @@ Machine-readable Phase 1 core run: kept under the agent run dir; full baseline J
 | batch_10 | httpgres_native_v1 | 401 | 338 | 2282 | 2729 |
 
 Native `rows_100` ~−27% p50 / ~+34% QPS vs Phase 0 after Phases 1–2.
+
+## Phase 3 vs Phase 0 (Neon HTTP/1.1, c=1, measured)
+
+| Workload | Phase 0 p50 µs | Phase 3 p50 µs | Phase 0 QPS | Phase 3 QPS |
+|----------|---------------:|---------------:|------------:|------------:|
+| select_1 | 88 | 98 | 6940 | 5866 |
+| rows_100 | 130 | 122 | 6668 | 7762 |
+| batch_10 | 371 | 360 | 2336 | 2506 |
+
+`select_1` delta is within lab noise on this host; `rows_100` QPS ~+16% vs Phase 0.

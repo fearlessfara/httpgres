@@ -19,6 +19,7 @@ pub fn result_from_rows(
         array_mode,
         raw_text_output,
         usize::MAX,
+        true,
     )?
     .result)
 }
@@ -46,6 +47,7 @@ pub fn result_from_rows_bounded(
         array_mode,
         raw_text_output,
         max_response_bytes,
+        true,
     )?
     .result)
 }
@@ -58,8 +60,15 @@ pub fn result_from_rows_encoded(
     array_mode: bool,
     raw_text_output: bool,
     max_response_bytes: usize,
+    retain_rows: bool,
 ) -> Result<EncodedQuery, String> {
-    let mut enc = NeonRowEncoder::begin(columns, array_mode, raw_text_output, max_response_bytes)?;
+    let mut enc = NeonRowEncoder::begin(
+        columns,
+        array_mode,
+        raw_text_output,
+        max_response_bytes,
+        retain_rows,
+    )?;
     for row in rows {
         enc.push_row(row)?;
     }
@@ -93,6 +102,7 @@ pub async fn encode_from_row_stream<S>(
     array_mode: bool,
     raw_text_output: bool,
     max_response_bytes: usize,
+    retain_rows: bool,
 ) -> Result<EncodedQuery, StreamEncodeError>
 where
     S: futures_util::Stream<Item = Result<Row, tokio_postgres::Error>>,
@@ -101,7 +111,13 @@ where
     use std::pin::pin;
 
     let mut stream = pin!(stream);
-    let mut enc = NeonRowEncoder::begin(columns, array_mode, raw_text_output, max_response_bytes)?;
+    let mut enc = NeonRowEncoder::begin(
+        columns,
+        array_mode,
+        raw_text_output,
+        max_response_bytes,
+        retain_rows,
+    )?;
     while let Some(item) = stream.as_mut().next().await {
         let row = item.map_err(StreamEncodeError::Db)?;
         if let Err(e) = enc.push_row(&row) {
@@ -113,13 +129,13 @@ where
         }
     }
     let n = enc.row_count();
-    let tag = command_tag_for_stream(query, n);
+    let tag = command_tag_for_query(query, n);
     let (command, row_count) = parse_command_tag(&tag);
     enc.finish_with_command(command, row_count)
         .map_err(StreamEncodeError::from)
 }
 
-fn command_tag_for_stream(query: &str, n: u64) -> String {
+pub(crate) fn command_tag_for_query(query: &str, n: u64) -> String {
     let trimmed = query.trim_start().trim_start_matches('(');
     let first = trimmed
         .split_whitespace()
@@ -149,6 +165,7 @@ struct NeonRowEncoder {
     array_mode: bool,
     raw_text_output: bool,
     max_response_bytes: usize,
+    retain_rows: bool,
     buf: Vec<u8>,
     out_rows: Vec<Value>,
     rows_seen: u64,
@@ -160,6 +177,7 @@ impl NeonRowEncoder {
         array_mode: bool,
         raw_text_output: bool,
         max_response_bytes: usize,
+        retain_rows: bool,
     ) -> Result<Self, String> {
         let fields: Vec<NeonField> = columns
             .iter()
@@ -192,6 +210,7 @@ impl NeonRowEncoder {
             array_mode,
             raw_text_output,
             max_response_bytes,
+            retain_rows,
             buf,
             out_rows: Vec::new(),
             rows_seen: 0,
@@ -218,7 +237,9 @@ impl NeonRowEncoder {
         if self.buf.len() > self.max_response_bytes {
             return Err("response too large".into());
         }
-        self.out_rows.push(encoded);
+        if self.retain_rows {
+            self.out_rows.push(encoded);
+        }
         self.rows_seen = self.rows_seen.saturating_add(1);
         Ok(())
     }

@@ -226,6 +226,7 @@ async fn handle_query_inner(
             false,
             state.max_response_bytes,
             state.max_batch_queries,
+            true, // native rebuilds envelopes from structured rows
             deadline,
             &tls,
         )
@@ -252,6 +253,7 @@ async fn handle_query_inner(
             false,
             false,
             state.max_response_bytes,
+            true, // native rebuilds envelopes from structured rows
             deadline,
             &tls,
         )

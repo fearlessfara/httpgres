@@ -9,7 +9,7 @@ use tracing::debug;
 
 use crate::manager::{PoolError, PooledClient};
 use crate::params::AnyTextParam;
-use crate::row::{encode_from_row_stream, result_from_rows_encoded};
+use crate::row::{command_tag_for_query, encode_from_row_stream, result_from_rows_encoded};
 use crate::session::sql_may_dirty_session;
 use crate::tls::{cancel_with_tls, UpstreamTls};
 
@@ -159,6 +159,8 @@ pub struct BatchResponse {
 pub struct QueryExecutor;
 
 impl QueryExecutor {
+    /// `retain_rows`: keep structured `NeonQueryResult.rows` (needed for native
+    /// envelope rebuild). Neon `/sql` can pass `false` to avoid retaining Values.
     pub async fn execute_one(
         client: &mut PooledClient,
         query: &str,
@@ -166,6 +168,7 @@ impl QueryExecutor {
         array_mode: bool,
         raw_text_output: bool,
         max_response_bytes: usize,
+        retain_rows: bool,
     ) -> Result<QueryResponse, ExecuteError> {
         if sql_may_dirty_session(query) {
             client.mark_dirty();
@@ -177,6 +180,7 @@ impl QueryExecutor {
             array_mode,
             raw_text_output,
             max_response_bytes,
+            retain_rows,
         )
         .await?;
         Ok(QueryResponse {
@@ -195,6 +199,7 @@ impl QueryExecutor {
         array_mode: bool,
         raw_text_output: bool,
         max_response_bytes: usize,
+        retain_rows: bool,
         deadline: Duration,
         tls: &UpstreamTls,
     ) -> Result<QueryResponse, ExecuteError> {
@@ -206,6 +211,7 @@ impl QueryExecutor {
             array_mode,
             raw_text_output,
             max_response_bytes,
+            retain_rows,
         );
         match tokio::time::timeout(deadline, fut).await {
             Ok(r) => r,
@@ -227,6 +233,7 @@ impl QueryExecutor {
         raw_text_output: bool,
         max_response_bytes: usize,
         max_batch_queries: usize,
+        retain_rows: bool,
     ) -> Result<BatchResponse, ExecuteError> {
         if queries.len() > max_batch_queries {
             return Err(ExecuteError::BatchTooLarge);
@@ -280,6 +287,7 @@ impl QueryExecutor {
                 array_mode,
                 raw_text_output,
                 remaining,
+                retain_rows,
             )
             .await
             {
@@ -321,6 +329,7 @@ impl QueryExecutor {
         raw_text_output: bool,
         max_response_bytes: usize,
         max_batch_queries: usize,
+        retain_rows: bool,
         deadline: Duration,
         tls: &UpstreamTls,
     ) -> Result<BatchResponse, ExecuteError> {
@@ -333,6 +342,7 @@ impl QueryExecutor {
             raw_text_output,
             max_response_bytes,
             max_batch_queries,
+            retain_rows,
         );
         match tokio::time::timeout(deadline, fut).await {
             Ok(r) => r,
@@ -401,6 +411,7 @@ fn map_isolation(level: IsolationLevel) -> tokio_postgres::IsolationLevel {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_query_cached(
     client: &mut PooledClient,
     query: &str,
@@ -408,6 +419,7 @@ async fn run_query_cached(
     array_mode: bool,
     raw_text_output: bool,
     max_response_bytes: usize,
+    retain_rows: bool,
 ) -> Result<crate::row::EncodedQuery, ExecuteError> {
     let stmt = client.prepare_cached(query).await?;
     run_prepared_on(
@@ -418,10 +430,12 @@ async fn run_query_cached(
         array_mode,
         raw_text_output,
         max_response_bytes,
+        retain_rows,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_prepared_on<C: GenericQuery>(
     client: &C,
     stmt: &Statement,
@@ -430,14 +444,19 @@ async fn run_prepared_on<C: GenericQuery>(
     array_mode: bool,
     raw_text_output: bool,
     max_response_bytes: usize,
+    retain_rows: bool,
 ) -> Result<crate::row::EncodedQuery, ExecuteError> {
-    let owned: Vec<AnyTextParam> = params.iter().cloned().map(AnyTextParam).collect();
+    // Borrow parameter text — no second owned String buffer for Bind.
+    let owned: Vec<AnyTextParam<'_>> = params
+        .iter()
+        .map(|p| AnyTextParam(p.as_deref()))
+        .collect();
     let param_refs: Vec<&(dyn ToSql + Sync)> =
         owned.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
 
     if stmt.columns().is_empty() {
         let n = client.execute_stmt(stmt, &param_refs).await?;
-        let tag = command_tag_for(query, n);
+        let tag = command_tag_for_query(query, n);
         return result_from_rows_encoded(
             stmt.columns(),
             &[],
@@ -445,6 +464,7 @@ async fn run_prepared_on<C: GenericQuery>(
             array_mode,
             raw_text_output,
             max_response_bytes,
+            retain_rows,
         )
         .map_err(|e| match e.as_str() {
             "response too large" => ExecuteError::ResponseTooLarge,
@@ -461,6 +481,7 @@ async fn run_prepared_on<C: GenericQuery>(
         array_mode,
         raw_text_output,
         max_response_bytes,
+        retain_rows,
     )
     .await
     .map_err(|e| match e {
@@ -468,30 +489,6 @@ async fn run_prepared_on<C: GenericQuery>(
         crate::row::StreamEncodeError::Db(err) => ExecuteError::Postgres(err),
         crate::row::StreamEncodeError::Encode(msg) => ExecuteError::Encode(msg),
     })
-}
-
-/// Build a Postgres-shaped CommandComplete tag from the SQL verb + row count.
-/// Uses the statement verb (not whether the result has columns) so
-/// `INSERT … RETURNING` yields `INSERT 0 n`, not `SELECT n`.
-fn command_tag_for(query: &str, n: u64) -> String {
-    let trimmed = query.trim_start().trim_start_matches('(');
-    let first = trimmed
-        .split_whitespace()
-        .next()
-        .unwrap_or("SELECT")
-        .trim_matches(|c: char| c == '(' || c == ';')
-        .to_ascii_uppercase();
-    match first.as_str() {
-        "SELECT" | "WITH" | "SHOW" | "EXPLAIN" | "VALUES" | "TABLE" => format!("SELECT {n}"),
-        "INSERT" => format!("INSERT 0 {n}"),
-        "UPDATE" => format!("UPDATE {n}"),
-        "DELETE" => format!("DELETE {n}"),
-        "MERGE" => format!("MERGE {n}"),
-        "MOVE" => format!("MOVE {n}"),
-        "FETCH" => format!("FETCH {n}"),
-        "COPY" => format!("COPY {n}"),
-        other => other.to_string(),
-    }
 }
 
 /// Minimal trait so we can run against Client or Transaction.

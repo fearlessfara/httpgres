@@ -19,7 +19,7 @@ Preserve HTTP/WS APIs, Neon + native + SDK compatibility, auth/credential isolat
 | 0 | Extended baselines (workloads × transports × concurrency) — **done** |
 | 1 | Single-pass response serialisation — **done** (see results) |
 | 2 | Incremental PostgreSQL row processing — **done** |
-| 3 | Eliminate unnecessary allocations and copies |
+| 3 | Eliminate unnecessary allocations and copies — **done** |
 | 4 | Connection pool optimisation |
 | 5 | Bounded per-connection LRU statement cache |
 | 6 | Batch execution and pipelining |
