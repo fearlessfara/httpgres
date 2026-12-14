@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context};
+use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -162,6 +163,7 @@ async fn proxy_session(
     // Two tasks so neither direction can stall the other inside a single select!.
     let activity = Arc::clone(&last_activity);
     let client_to_ws = async {
+        // Default bridge read buffer; Criterion `ws_buffer` benches compare sizes.
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             let n = tcp_read.read(&mut buf).await?;
@@ -169,9 +171,10 @@ async fn proxy_session(
                 let _ = ws_tx.close().await;
                 break;
             }
-            ws_tx
-                .send(Message::Binary(buf[..n].to_vec().into()))
-                .await?;
+            // Bytes::copy_from_slice avoids an intermediate Vec (still one copy
+            // into the frame buffer — same as the gateway WS path).
+            let frame = Bytes::copy_from_slice(&buf[..n]);
+            ws_tx.send(Message::Binary(frame)).await?;
             activity.store(now_ms(), Ordering::Relaxed);
         }
         Ok::<_, anyhow::Error>(())
