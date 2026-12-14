@@ -13,7 +13,9 @@ pub mod rate_limit;
 pub mod routes;
 pub mod security;
 pub mod state;
+pub mod timing;
 pub mod ws;
 
 pub use config::{Args, BridgeArgs, Cli, Command, ServeArgs};
 pub use state::AppState;
+pub use timing::TimingConfig;

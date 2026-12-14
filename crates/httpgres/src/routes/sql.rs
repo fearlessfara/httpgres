@@ -14,13 +14,14 @@ use httpgres_protocol::{
 use tracing::{info, info_span, warn, Instrument};
 
 use crate::api_key::ApiScope;
-use crate::audit::{self, AuditOutcome};
+use crate::audit::{self, AuditOutcome, SqlAudit};
 use crate::auth_limit::AuthCheck;
 use crate::client_addr::ClientAddr;
 use crate::security::{
     apply_credential_pepper, auth_busy_response, check_rate_limit, require_api_key, with_no_store,
 };
 use crate::state::AppState;
+use crate::timing::{self, RequestTiming, ScopeTimer, SERVER_TIMING};
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new().route("/sql", post(handle_sql))
@@ -50,18 +51,25 @@ async fn handle_sql_inner(
     body: Bytes,
 ) -> axum::response::Response {
     let started = Instant::now();
+    let mut timing = RequestTiming::default();
+    timing.request_bytes = body.len() as u64;
     metrics::counter!("httpgres_requests_total", "endpoint" => "sql").increment(1);
 
-    if let Err(resp) = require_api_key(&state, &headers, ApiScope::Sql) {
-        audit::auth_event(
-            state.audit_log,
-            "/sql",
-            &client.ip,
-            "",
-            AuditOutcome::Rejected,
-            "api_key",
-        );
-        return resp;
+    {
+        let auth_timer = ScopeTimer::start();
+        if let Err(resp) = require_api_key(&state, &headers, ApiScope::Sql) {
+            timing.record_auth(auth_timer.elapsed());
+            audit::auth_event(
+                state.audit_log,
+                "/sql",
+                &client.ip,
+                "",
+                AuditOutcome::Rejected,
+                "api_key",
+            );
+            return resp;
+        }
+        timing.record_auth(auth_timer.elapsed());
     }
 
     if body.len() > state.max_request_bytes {
@@ -83,48 +91,66 @@ async fn handle_sql_inner(
         ));
     };
 
-    let mut creds = match parse_connection_string(conn_str) {
-        Ok(c) => c,
-        Err(e) => {
-            // Never echo the connection string (contains password).
-            warn!(error = %e, client_ip = %client.ip, "invalid connection string");
-            return with_no_store(json_error(
-                StatusCode::BAD_REQUEST,
-                "invalid connection string",
-                Some("28000"),
-            ));
+    let mut creds = {
+        let auth_timer = ScopeTimer::start();
+        let parsed = parse_connection_string(conn_str);
+        timing.record_auth(auth_timer.elapsed());
+        match parsed {
+            Ok(c) => c,
+            Err(e) => {
+                // Never echo the connection string (contains password).
+                warn!(error = %e, client_ip = %client.ip, "invalid connection string");
+                return with_no_store(json_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid connection string",
+                    Some("28000"),
+                ));
+            }
         }
     };
     apply_credential_pepper(&mut creds, &state);
 
-    if let Err(resp) = check_rate_limit(&state, &client.ip, Some(&creds.username)) {
-        audit::sql_event(
-            state.audit_log,
-            audit::SqlAudit {
-                endpoint: "/sql",
-                client_ip: &client.ip,
-                username: &creds.username,
-                database: &creds.database,
-                outcome: AuditOutcome::RateLimited,
-                duration_ms: started.elapsed().as_millis() as u64,
-                error_code: Some("54000"),
-            },
-        );
-        return resp;
+    {
+        let rl_timer = ScopeTimer::start();
+        let rl = check_rate_limit(&state, &client.ip, Some(&creds.username));
+        timing.rate_limit_us = timing
+            .rate_limit_us
+            .saturating_add(timing::as_us(rl_timer.elapsed()));
+        if let Err(resp) = rl {
+            let duration_us = timing::as_us(started.elapsed());
+            audit::sql_event(
+                state.audit_log,
+                SqlAudit::basic(
+                    "/sql",
+                    &client.ip,
+                    &creds.username,
+                    &creds.database,
+                    AuditOutcome::RateLimited,
+                    duration_us,
+                    Some("54000"),
+                ),
+            );
+            return resp;
+        }
     }
 
-    match state.auth_limiter.check(&client.ip, &creds.username) {
-        AuthCheck::Allow => {}
-        AuthCheck::Locked { retry_after_secs } => {
-            audit::auth_event(
-                state.audit_log,
-                "/sql",
-                &client.ip,
-                &creds.username,
-                AuditOutcome::AuthLocked,
-                "lockout",
-            );
-            return with_no_store(locked_response(retry_after_secs));
+    {
+        let auth_timer = ScopeTimer::start();
+        let check = state.auth_limiter.check(&client.ip, &creds.username);
+        timing.record_auth(auth_timer.elapsed());
+        match check {
+            AuthCheck::Allow => {}
+            AuthCheck::Locked { retry_after_secs } => {
+                audit::auth_event(
+                    state.audit_log,
+                    "/sql",
+                    &client.ip,
+                    &creds.username,
+                    AuditOutcome::AuthLocked,
+                    "lockout",
+                );
+                return with_no_store(locked_response(retry_after_secs));
+            }
         }
     }
 
@@ -159,14 +185,17 @@ async fn handle_sql_inner(
         }
     };
 
+    let acquire_started = Instant::now();
     let mut client_pg = match state.pools.acquire(&creds).await {
         Ok(c) => {
+            timing.record_pool_acquire(acquire_started.elapsed());
             state
                 .auth_limiter
                 .record_success(&client.ip, &creds.username);
             c
         }
         Err(e) => {
+            timing.record_pool_acquire(acquire_started.elapsed());
             if matches!(e, PoolError::AuthFailed) {
                 let check = state
                     .auth_limiter
@@ -184,17 +213,30 @@ async fn handle_sql_inner(
                 }
             }
             let err = ExecuteError::from(e);
+            let neon = err.to_neon_error();
+            let total = started.elapsed();
+            timing.finalize_gateway_estimate(total);
+            timing.record_histograms("sql", total);
+            let duration_us = timing::as_us(total);
+            timing::maybe_log_request_timing(
+                &state.timing,
+                &timing,
+                "/sql",
+                duration_us,
+                "error",
+            );
             audit::sql_event(
                 state.audit_log,
-                audit::SqlAudit {
-                    endpoint: "/sql",
-                    client_ip: &client.ip,
-                    username: &creds.username,
-                    database: &creds.database,
-                    outcome: AuditOutcome::Error,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    error_code: err.to_neon_error().1.code.as_deref(),
-                },
+                SqlAudit::basic(
+                    "/sql",
+                    &client.ip,
+                    &creds.username,
+                    &creds.database,
+                    AuditOutcome::Error,
+                    duration_us,
+                    neon.1.code.as_deref(),
+                )
+                .with_timing(&timing),
             );
             return with_no_store(neon_err_response(err));
         }
@@ -246,47 +288,75 @@ async fn handle_sql_inner(
     };
     cancel_guard.disarm();
 
-    let elapsed = started.elapsed();
-    metrics::histogram!("httpgres_request_duration_seconds", "endpoint" => "sql")
-        .record(elapsed.as_secs_f64());
+    let total = started.elapsed();
+    let duration_us = timing::as_us(total);
 
     match result {
         Ok(body) => {
+            timing.response_bytes = body.len() as u64;
+            timing.finalize_gateway_estimate(total);
+            timing.record_histograms("sql", total);
             info!(
                 database = %creds.database,
                 user = %creds.username,
                 client_ip = %client.ip,
-                duration_ms = elapsed.as_millis() as u64,
+                duration_ms = total.as_millis() as u64,
+                duration_us,
                 "sql ok"
             );
+            timing::maybe_log_request_timing(
+                &state.timing,
+                &timing,
+                "/sql",
+                duration_us,
+                "ok",
+            );
             audit::sql_event(
                 state.audit_log,
-                audit::SqlAudit {
-                    endpoint: "/sql",
-                    client_ip: &client.ip,
-                    username: &creds.username,
-                    database: &creds.database,
-                    outcome: AuditOutcome::Ok,
-                    duration_ms: elapsed.as_millis() as u64,
-                    error_code: None,
-                },
+                SqlAudit::basic(
+                    "/sql",
+                    &client.ip,
+                    &creds.username,
+                    &creds.database,
+                    AuditOutcome::Ok,
+                    duration_us,
+                    None,
+                )
+                .with_timing(&timing),
             );
-            with_no_store(
+            let mut response = with_no_store(
                 (StatusCode::OK, [("content-type", "application/json")], body).into_response(),
-            )
+            );
+            if state.timing.server_timing {
+                if let Some(value) = timing.server_timing_value() {
+                    response.headers_mut().insert(SERVER_TIMING.clone(), value);
+                }
+            }
+            response
         }
         Err(err) => {
+            timing.finalize_gateway_estimate(total);
+            timing.record_histograms("sql", total);
+            timing::maybe_log_request_timing(
+                &state.timing,
+                &timing,
+                "/sql",
+                duration_us,
+                "error",
+            );
+            let neon = err.to_neon_error();
             audit::sql_event(
                 state.audit_log,
-                audit::SqlAudit {
-                    endpoint: "/sql",
-                    client_ip: &client.ip,
-                    username: &creds.username,
-                    database: &creds.database,
-                    outcome: AuditOutcome::Error,
-                    duration_ms: elapsed.as_millis() as u64,
-                    error_code: err.to_neon_error().1.code.as_deref(),
-                },
+                SqlAudit::basic(
+                    "/sql",
+                    &client.ip,
+                    &creds.username,
+                    &creds.database,
+                    AuditOutcome::Error,
+                    duration_us,
+                    neon.1.code.as_deref(),
+                )
+                .with_timing(&timing),
             );
             with_no_store(neon_err_response(err))
         }

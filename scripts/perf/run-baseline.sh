@@ -127,6 +127,7 @@ if [[ -n "$DURATION_SECS" && "$DURATION_SECS" != "0" ]]; then
 fi
 
 echo "==> running suite=${SUITE} concurrency=${CONCURRENCY}"
+# macOS bash 3.2 + `set -u` rejects empty `"${arr[@]}"`; expand only when set.
 ./target/release/httpgres-bench \
   --gateway "$GATEWAY" \
   --pg-host "$PG_HOST" \
@@ -137,7 +138,7 @@ echo "==> running suite=${SUITE} concurrency=${CONCURRENCY}"
   --concurrency "$CONCURRENCY" \
   --iterations "$ITERATIONS" \
   --transports "$TRANSPORTS" \
-  "${DURATION_ARGS[@]}" \
+  ${DURATION_ARGS[@]+"${DURATION_ARGS[@]}"} \
   --json-out "$JSON_OUT" \
   --md-out "$MD_OUT"
 

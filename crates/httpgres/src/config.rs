@@ -226,6 +226,38 @@ pub struct ServeArgs {
     /// Emit structured audit log events (no SQL params / credentials).
     #[arg(long, env = "HTTPGRES_AUDIT_LOG", default_value_t = true)]
     pub audit_log: bool,
+
+    /// Emit HTTP `Server-Timing` on successful SQL responses (disabled by default).
+    #[arg(long, env = "HTTPGRES_SERVER_TIMING", default_value_t = false)]
+    pub server_timing: bool,
+
+    /// Always include microsecond stage fields in request timing logs.
+    #[arg(long, env = "HTTPGRES_DETAILED_TIMING_LOGS", default_value_t = false)]
+    pub detailed_timing_logs: bool,
+
+    /// Sample rate (0–100) for detailed stage logs when detailed logs are off.
+    #[arg(
+        long,
+        env = "HTTPGRES_DETAILED_TIMING_SAMPLE_PCT",
+        default_value_t = 0
+    )]
+    pub detailed_timing_sample_pct: u8,
+
+    /// Log when total request duration exceeds this threshold in µs (`0` = off).
+    #[arg(long, env = "HTTPGRES_SLOW_REQUEST_US", default_value_t = 0)]
+    pub slow_request_us: u64,
+
+    /// Log when pool acquire wait exceeds this threshold in µs (`0` = off).
+    #[arg(long, env = "HTTPGRES_SLOW_POOL_US", default_value_t = 0)]
+    pub slow_pool_us: u64,
+
+    /// Log when gateway-exclusive processing exceeds this threshold in µs (`0` = off).
+    #[arg(long, env = "HTTPGRES_SLOW_GATEWAY_US", default_value_t = 0)]
+    pub slow_gateway_us: u64,
+
+    /// Log when response encoding exceeds this threshold in µs (`0` = off).
+    #[arg(long, env = "HTTPGRES_SLOW_ENCODE_US", default_value_t = 0)]
+    pub slow_encode_us: u64,
 }
 
 /// Back-compat alias used by library / tests.
@@ -370,6 +402,13 @@ mod tests {
             credential_pepper: None,
             mgmt_listen_addr: None,
             audit_log: true,
+            server_timing: false,
+            detailed_timing_logs: false,
+            detailed_timing_sample_pct: 0,
+            slow_request_us: 0,
+            slow_pool_us: 0,
+            slow_gateway_us: 0,
+            slow_encode_us: 0,
         }
     }
 

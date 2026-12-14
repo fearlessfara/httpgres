@@ -486,6 +486,7 @@ async fn run_prepared_on<C: GenericQuery>(
     retain_rows: bool,
     format: ResponseFormat,
 ) -> Result<crate::row::EncodedQuery, ExecuteError> {
+    metrics::counter!("httpgres_queries_total").increment(1);
     // Borrow parameter text — no second owned String buffer for Bind.
     let owned: Vec<AnyTextParam<'_>> = params.iter().map(|p| AnyTextParam(p.as_deref())).collect();
     let param_refs: Vec<&(dyn ToSql + Sync)> =
@@ -512,7 +513,8 @@ async fn run_prepared_on<C: GenericQuery>(
 
     // Stream rows as they arrive — no intermediate `Vec<Row>`.
     let stream = client.query_raw_stmt(stmt, &param_refs).await?;
-    encode_from_row_stream(
+    let stream_started = std::time::Instant::now();
+    let encoded = encode_from_row_stream(
         stmt.columns(),
         stream,
         query,
@@ -527,7 +529,10 @@ async fn run_prepared_on<C: GenericQuery>(
         crate::row::StreamEncodeError::TooLarge => ExecuteError::ResponseTooLarge,
         crate::row::StreamEncodeError::Db(err) => ExecuteError::Postgres(err),
         crate::row::StreamEncodeError::Encode(msg) => ExecuteError::Encode(msg),
-    })
+    })?;
+    metrics::histogram!("httpgres_db_stream_duration_seconds")
+        .record(stream_started.elapsed().as_secs_f64());
+    Ok(encoded)
 }
 
 /// Minimal trait so we can run against Client or Transaction.

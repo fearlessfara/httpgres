@@ -174,11 +174,14 @@ impl PooledClient {
         metrics::counter!("httpgres_stmt_cache_total", "result" => "miss").increment(1);
         let max = self.manager.config.max_cached_statements.max(1);
         let may_dirty = sql_may_dirty_session(sql);
+        let prepare_started = Instant::now();
         let stmt = self
             .client()
             .prepare(sql)
             .await
             .map_err(PoolError::Postgres)?;
+        metrics::histogram!("httpgres_statement_prepare_duration_seconds")
+            .record(prepare_started.elapsed().as_secs_f64());
         let entry = CachedStmt {
             stmt: stmt.clone(),
             may_dirty,
@@ -233,11 +236,14 @@ impl PooledClient {
             }
             // Borrow Client only for the pipelined prepares; release before
             // mutating the statement LRU.
+            let prepare_started = Instant::now();
             let prepared = {
                 let pg = self.client.as_ref().expect("client present");
                 let futs: Vec<_> = chunk.iter().map(|sql| pg.prepare(sql)).collect();
                 futures_util::future::join_all(futs).await
             };
+            metrics::histogram!("httpgres_statement_prepare_duration_seconds")
+                .record(prepare_started.elapsed().as_secs_f64());
             for (sql, result) in chunk.iter().zip(prepared) {
                 let stmt = result.map_err(PoolError::Postgres)?;
                 let entry = CachedStmt {
@@ -284,6 +290,7 @@ impl Drop for PooledClient {
         let dirty = self.session_dirty;
         let needs_rollback = self.needs_rollback;
         pool.active.fetch_sub(1, Ordering::Relaxed);
+        manager.record_active_delta(-1);
         tokio::spawn(async move {
             manager
                 .recycle(
@@ -323,6 +330,70 @@ struct PoolManagerInner {
     pools: Mutex<HashMap<PoolKey, Arc<IdentityPool>>>,
     budget: ConnectionBudget,
     next_pool_id: AtomicU64,
+    /// Aggregate active checkouts across all identity pools (no pool_id label).
+    total_active: AtomicU64,
+    /// Aggregate idle connections across all identity pools (no pool_id label).
+    total_idle: AtomicU64,
+    /// Requests currently blocked on idle_notify (no pool_id label).
+    waiting: AtomicU64,
+}
+
+impl PoolManagerInner {
+    fn record_active_delta(&self, delta: i64) {
+        let n = if delta >= 0 {
+            self.total_active
+                .fetch_add(delta as u64, Ordering::Relaxed)
+                .saturating_add(delta as u64)
+        } else {
+            let sub = (-delta) as u64;
+            self.total_active
+                .fetch_sub(sub, Ordering::Relaxed)
+                .saturating_sub(sub)
+        };
+        metrics::gauge!("httpgres_pool_active_connections").set(n as f64);
+    }
+
+    fn record_idle_delta(&self, delta: i64) {
+        let n = if delta >= 0 {
+            self.total_idle
+                .fetch_add(delta as u64, Ordering::Relaxed)
+                .saturating_add(delta as u64)
+        } else {
+            let sub = (-delta) as u64;
+            self.total_idle
+                .fetch_sub(sub, Ordering::Relaxed)
+                .saturating_sub(sub)
+        };
+        metrics::gauge!("httpgres_pool_idle_connections").set(n as f64);
+    }
+
+    fn inc_waiting(&self) {
+        let n = self.waiting.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+        metrics::gauge!("httpgres_pool_waiting_requests").set(n as f64);
+    }
+
+    fn dec_waiting(&self) {
+        let n = self.waiting.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
+        metrics::gauge!("httpgres_pool_waiting_requests").set(n as f64);
+    }
+}
+
+/// RAII guard that tracks pool waiters for the waiting gauge.
+struct WaitingGuard<'a> {
+    inner: &'a PoolManagerInner,
+}
+
+impl<'a> WaitingGuard<'a> {
+    fn enter(inner: &'a PoolManagerInner) -> Self {
+        inner.inc_waiting();
+        Self { inner }
+    }
+}
+
+impl Drop for WaitingGuard<'_> {
+    fn drop(&mut self) {
+        self.inner.dec_waiting();
+    }
 }
 
 pub struct PoolManager {
@@ -347,6 +418,9 @@ impl PoolManager {
                 pools: Mutex::new(HashMap::new()),
                 budget,
                 next_pool_id: AtomicU64::new(1),
+                total_active: AtomicU64::new(0),
+                total_idle: AtomicU64::new(0),
+                waiting: AtomicU64::new(0),
             }),
         }
     }
@@ -389,9 +463,15 @@ impl PoolManager {
             // Idle holds pool+budget permits for its full lifetime, so waiters
             // cannot block on semaphore acquire for recycled connections. Wake
             // on idle return / slot free via Notify instead.
+            let _waiting = WaitingGuard::enter(&self.inner);
+            let wait_started = Instant::now();
             let notified = pool.idle_notify.notified();
             match tokio::time::timeout(remaining, notified).await {
-                Ok(()) => continue,
+                Ok(()) => {
+                    metrics::histogram!("httpgres_pool_wait_duration_seconds")
+                        .record(wait_started.elapsed().as_secs_f64());
+                    continue;
+                }
                 Err(_) => return Err(PoolError::AcquireTimeout),
             }
         }
@@ -399,9 +479,33 @@ impl PoolManager {
 
     async fn try_take_idle(&self, pool: &Arc<IdentityPool>) -> Option<PooledClient> {
         let mut idle = pool.idle.lock().await;
-        let conn = self.pop_fresh_idle(&mut idle)?;
+        let before = idle.len();
+        let conn = match self.pop_fresh_idle(&mut idle) {
+            Some(c) => c,
+            None => {
+                let after = idle.len();
+                let dropped = before.saturating_sub(after);
+                if dropped > 0 {
+                    self.inner.record_idle_delta(-(dropped as i64));
+                    metrics::gauge!(
+                        "httpgres_idle_connections",
+                        "pool_id" => pool.pool_id.to_string()
+                    )
+                    .set(after as f64);
+                }
+                return None;
+            }
+        };
+        let after = idle.len();
+        let removed = before.saturating_sub(after);
+        if removed > 0 {
+            self.inner.record_idle_delta(-(removed as i64));
+        }
+        metrics::gauge!("httpgres_idle_connections", "pool_id" => pool.pool_id.to_string())
+            .set(after as f64);
         drop(idle);
         pool.active.fetch_add(1, Ordering::Relaxed);
+        self.inner.record_active_delta(1);
         metrics::counter!("httpgres_pool_acquire_total", "result" => "reuse").increment(1);
         Some(PooledClient {
             client: Some(conn.client),
@@ -441,13 +545,17 @@ impl PoolManager {
             drop(pool_permit);
             return Ok(None);
         };
+        let connect_started = Instant::now();
         match self
             .inner
             .connect_with_password(&pool.username, &pool.password, &pool.database)
             .await
         {
             Ok(client) => {
+                metrics::histogram!("httpgres_pool_connect_duration_seconds")
+                    .record(connect_started.elapsed().as_secs_f64());
                 pool.active.fetch_add(1, Ordering::Relaxed);
+                self.inner.record_active_delta(1);
                 metrics::counter!("httpgres_pool_acquire_total", "result" => "new").increment(1);
                 Ok(Some(PooledClient {
                     client: Some(client),
@@ -462,6 +570,8 @@ impl PoolManager {
                 }))
             }
             Err(e) => {
+                metrics::histogram!("httpgres_pool_connect_duration_seconds")
+                    .record(connect_started.elapsed().as_secs_f64());
                 if matches!(e, PoolError::AuthFailed) {
                     self.invalidate_pool(pool).await;
                 }
@@ -679,7 +789,16 @@ impl PoolManager {
                 // and will fail recycle into a removed pool entry — recycle still
                 // works on the Arc IdentityPool even if unmapped.
                 let mut idle = pool.idle.lock().await;
+                let cleared = idle.len();
                 idle.clear();
+                if cleared > 0 {
+                    self.inner.record_idle_delta(-(cleared as i64));
+                    metrics::gauge!(
+                        "httpgres_idle_connections",
+                        "pool_id" => pool.pool_id.to_string()
+                    )
+                    .set(0.0);
+                }
                 metrics::counter!("httpgres_pool_rotation_invalidations_total").increment(1);
             }
         }
@@ -690,7 +809,16 @@ impl PoolManager {
         let mut pools = self.inner.pools.lock().await;
         pools.retain(|_, p| p.pool_id != pool.pool_id);
         let mut idle = pool.idle.lock().await;
+        let cleared = idle.len();
         idle.clear();
+        if cleared > 0 {
+            self.inner.record_idle_delta(-(cleared as i64));
+            metrics::gauge!(
+                "httpgres_idle_connections",
+                "pool_id" => pool.pool_id.to_string()
+            )
+            .set(0.0);
+        }
         metrics::gauge!("httpgres_pools").set(pools.len() as f64);
         metrics::counter!("httpgres_pool_auth_invalidations_total").increment(1);
     }
@@ -698,9 +826,11 @@ impl PoolManager {
     async fn push_idle(&self, pool: &Arc<IdentityPool>, conn: IdleConn) {
         let mut idle = pool.idle.lock().await;
         idle.push(conn);
+        let len = idle.len();
         metrics::gauge!("httpgres_idle_connections", "pool_id" => pool.pool_id.to_string())
-            .set(idle.len() as f64);
+            .set(len as f64);
         drop(idle);
+        self.inner.record_idle_delta(1);
         pool.idle_notify.notify_waiters();
     }
 
@@ -737,6 +867,7 @@ impl PoolManager {
             metrics::gauge!("httpgres_idle_connections", "pool_id" => pool.pool_id.to_string())
                 .set(idle.len() as f64);
             if dropped > 0 {
+                self.inner.record_idle_delta(-(dropped as i64));
                 pool.idle_notify.notify_waiters();
             }
             let inactive = idle.is_empty() && pool.active.load(Ordering::Relaxed) == 0;
@@ -783,14 +914,19 @@ impl PoolManagerInner {
         // `needs_rollback` remains for metrics / callers that mark uncertainty;
         // DISCARD ALL stays reserved for dirty sessions so prepared-statement
         // caches survive the common HTTP SELECT/DML path.
+        //
+        // Full path: ROLLBACK then DISCARD ALL as separate exchanges — never
+        // DISCARD inside an open transaction. Light path: combine ROLLBACK +
+        // advisory unlock into one batch_execute to save a round-trip.
         let _ = needs_rollback;
-        if let Err(e) = client.batch_execute("ROLLBACK").await {
-            debug!(error = %e, "rollback before recycle failed");
-            pool.idle_notify.notify_waiters();
-            return;
-        }
+        let recycle_started = Instant::now();
 
         if dirty {
+            if let Err(e) = client.batch_execute("ROLLBACK").await {
+                debug!(error = %e, "rollback before recycle failed");
+                pool.idle_notify.notify_waiters();
+                return;
+            }
             metrics::counter!("httpgres_pool_recycle_total", "mode" => "full").increment(1);
             if let Err(e) = client.batch_execute("DISCARD ALL").await {
                 debug!(error = %e, "discard all failed; dropping connection");
@@ -810,19 +946,30 @@ impl PoolManagerInner {
                 pool.idle_notify.notify_waiters();
                 return;
             }
+            metrics::histogram!(
+                "httpgres_connection_recycle_duration_seconds",
+                "mode" => "full"
+            )
+            .record(recycle_started.elapsed().as_secs_f64());
         } else {
             // Light recycle keeps the prepared-statement cache, but session
             // advisory locks survive ROLLBACK and are invisible when taken via
             // user functions. HTTP checkouts must not leak them across requests.
+            // Schema-qualify unlock so search_path cannot redirect it.
             if let Err(e) = client
-                .batch_execute("SELECT pg_advisory_unlock_all()")
+                .batch_execute("ROLLBACK; SELECT pg_catalog.pg_advisory_unlock_all();")
                 .await
             {
-                debug!(error = %e, "advisory unlock on light recycle failed");
+                debug!(error = %e, "light recycle rollback/unlock failed");
                 pool.idle_notify.notify_waiters();
                 return;
             }
             metrics::counter!("httpgres_pool_recycle_total", "mode" => "light").increment(1);
+            metrics::histogram!(
+                "httpgres_connection_recycle_duration_seconds",
+                "mode" => "light"
+            )
+            .record(recycle_started.elapsed().as_secs_f64());
         }
 
         let mut idle = pool.idle.lock().await;
@@ -834,9 +981,11 @@ impl PoolManagerInner {
             pool_permit,
             global,
         });
+        let len = idle.len();
         metrics::gauge!("httpgres_idle_connections", "pool_id" => pool.pool_id.to_string())
-            .set(idle.len() as f64);
+            .set(len as f64);
         drop(idle);
+        self.record_idle_delta(1);
         pool.idle_notify.notify_waiters();
     }
 

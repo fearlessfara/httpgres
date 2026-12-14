@@ -1,0 +1,8 @@
+captured_at_utc=2026-12-14T18:29:39Z
+uname=Darwin 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 14 23:43:44 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T8122 arm64
+cpus=8
+cpu_model=Apple M3
+mem_total_kb=16777216
+rustc=rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo=cargo 1.100.1 (3acc79c0c 2026-11-05)
+postgres_server_version=postgres (PostgreSQL) 16.16 (Debian 16.16-1.pgdg13+1)

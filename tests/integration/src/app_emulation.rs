@@ -64,6 +64,13 @@ fn test_args() -> Args {
         credential_pepper: None,
         mgmt_listen_addr: None,
         audit_log: true,
+        server_timing: false,
+        detailed_timing_logs: false,
+        detailed_timing_sample_pct: 0,
+        slow_request_us: 0,
+        slow_pool_us: 0,
+        slow_gateway_us: 0,
+        slow_encode_us: 0,
     }
 }
 

@@ -10,6 +10,7 @@ use crate::auth_limit::{AuthAbuseLimiter, AuthLimitConfig};
 use crate::config::ServeArgs;
 use crate::proxy_trust::{OriginAllowlist, TrustedProxies};
 use crate::rate_limit::{AuthConcurrencyGate, RateLimitConfig, RateLimiter};
+use crate::timing::TimingConfig;
 use crate::ws::WsSessionManager;
 
 pub struct AppState {
@@ -32,6 +33,7 @@ pub struct AppState {
     pub audit_log: bool,
     /// When true, `/metrics` is served on the main listener.
     pub expose_metrics_on_main: bool,
+    pub timing: TimingConfig,
 }
 
 impl AppState {
@@ -114,6 +116,15 @@ impl AppState {
             credential_pepper: args.credential_pepper.clone(),
             audit_log: args.audit_log,
             expose_metrics_on_main: args.mgmt_listen_addr.is_none(),
+            timing: TimingConfig {
+                server_timing: args.server_timing,
+                detailed_logs: args.detailed_timing_logs,
+                detailed_sample_pct: args.detailed_timing_sample_pct,
+                slow_request_us: args.slow_request_us,
+                slow_pool_us: args.slow_pool_us,
+                slow_gateway_us: args.slow_gateway_us,
+                slow_encode_us: args.slow_encode_us,
+            },
         }
     }
 }
