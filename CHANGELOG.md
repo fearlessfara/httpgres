@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.6.0] — 2026-12-14
+
+v0.6 performance engineering milestone (#19–#22).
+
+### Gateway / pool
+
+- Protocol-specific single-pass `ResponseFormat` encoder (Neon vs native)
+- `ColumnEncoder` + `BoundedWrite` on the warm HTTP path
+- Always `ROLLBACK` on recycle; advisory-lock unlock during light recycle
+- Cached dirty classification with prepared statements
+- Batch prepare pipelining for misses; expanded session-isolation tests
+
+### Packaging / CI
+
+- Distroless Debian 13 runtime + debug container stages
+- Native GitHub ARM runners (no QEMU) for multi-arch builds
+- Perf regression smoke thresholds in CI
+
+### Packages
+
+- Lockstep `0.6.0` across Rust client, npm packages, Python driver, and GHCR image
+
 ## [0.5.0] — 2026-12-14
 
 v0.5 security hardening milestone (HTT-16 / #16).
