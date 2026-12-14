@@ -247,8 +247,8 @@ impl QueryExecutor {
 
         // Prepare outside the transaction so the per-connection cache applies;
         // Statements prepared on Client are valid inside a subsequent Transaction.
-        // Dedupe identical SQL in the batch: resolve cache hits first, then prepare
-        // each distinct miss once (order of results is unchanged).
+        // Dedupe identical SQL, resolve cache hits, then bounded-pipeline distinct
+        // misses. Execution below stays ordered inside the batch transaction.
         let prepared = prepare_batch_statements(client, queries).await?;
         client.mark_needs_rollback();
 
@@ -420,37 +420,17 @@ fn map_isolation(level: IsolationLevel) -> tokio_postgres::IsolationLevel {
     }
 }
 
-/// Prepare each distinct SQL once; share `Statement` handles across duplicates.
+/// Prepare each distinct SQL once (hits + bounded pipelined misses); share
+/// `Statement` handles across duplicates. Preserves query order in the Vec.
 async fn prepare_batch_statements(
     client: &mut PooledClient,
     queries: &[NeonQuery],
 ) -> Result<Vec<Statement>, ExecuteError> {
-    use std::collections::HashMap;
-
-    // Collect unique SQL in first-seen order, then prepare once each.
-    let mut unique_order: Vec<&str> = Vec::with_capacity(queries.len());
-    let mut seen: HashMap<&str, ()> = HashMap::with_capacity(queries.len());
-    for q in queries {
-        let sql = q.query.as_str();
-        if seen.insert(sql, ()).is_none() {
-            unique_order.push(sql);
-        }
-    }
-    let mut by_sql: HashMap<&str, Statement> = HashMap::with_capacity(unique_order.len());
-    for sql in unique_order {
-        let stmt = client.prepare_cached(sql).await?;
-        by_sql.insert(sql, stmt);
-    }
-    let mut prepared = Vec::with_capacity(queries.len());
-    for q in queries {
-        prepared.push(
-            by_sql
-                .get(q.query.as_str())
-                .expect("prepared for every query SQL")
-                .clone(),
-        );
-    }
-    Ok(prepared)
+    let sqls: Vec<&str> = queries.iter().map(|q| q.query.as_str()).collect();
+    client
+        .prepare_cached_many(&sqls)
+        .await
+        .map_err(ExecuteError::from)
 }
 
 #[allow(clippy::too_many_arguments)]

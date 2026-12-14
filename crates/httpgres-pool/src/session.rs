@@ -49,6 +49,11 @@ fn contains_temp_or_listen(sql: &str) -> bool {
         || upper.contains("LISTEN ")
         || upper.contains("UNLISTEN")
         || upper.contains("DISCARD ")
+        // Session-level advisory locks survive ROLLBACK; DISCARD ALL unlocks them.
+        || upper.contains("PG_ADVISORY_LOCK")
+        || upper.contains("PG_ADVISORY_XACT_LOCK")
+        || upper.contains("PG_TRY_ADVISORY_LOCK")
+        || upper.contains("PG_TRY_ADVISORY_XACT_LOCK")
 }
 
 #[cfg(test)]
@@ -66,5 +71,7 @@ mod tests {
         assert!(sql_may_dirty_session("SET search_path TO public"));
         assert!(sql_may_dirty_session("CREATE TEMP TABLE t (id int)"));
         assert!(sql_may_dirty_session("LISTEN channel"));
+        assert!(sql_may_dirty_session("SELECT pg_advisory_lock(1)"));
+        assert!(sql_may_dirty_session("SELECT pg_try_advisory_lock(1)"));
     }
 }
