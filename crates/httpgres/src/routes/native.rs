@@ -52,8 +52,10 @@ async fn handle_query_inner(
     body: Bytes,
 ) -> axum::response::Response {
     let started = Instant::now();
-    let mut timing = RequestTiming::default();
-    timing.request_bytes = body.len() as u64;
+    let mut timing = RequestTiming {
+        request_bytes: body.len() as u64,
+        ..Default::default()
+    };
     metrics::counter!("httpgres_requests_total", "endpoint" => "v1_query").increment(1);
 
     {

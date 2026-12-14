@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use axum::http::{HeaderName, HeaderValue};
 
 /// Operator-tunable timing behaviour.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct TimingConfig {
     /// Emit HTTP `Server-Timing` (disabled by default).
     pub server_timing: bool,
@@ -25,20 +25,6 @@ pub struct TimingConfig {
     pub slow_gateway_us: u64,
     /// Log when response encoding exceeds this threshold (0 = off).
     pub slow_encode_us: u64,
-}
-
-impl Default for TimingConfig {
-    fn default() -> Self {
-        Self {
-            server_timing: false,
-            detailed_logs: false,
-            detailed_sample_pct: 0,
-            slow_request_us: 0,
-            slow_pool_us: 0,
-            slow_gateway_us: 0,
-            slow_encode_us: 0,
-        }
-    }
 }
 
 /// Accumulated stage durations for one request.

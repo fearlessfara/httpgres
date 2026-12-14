@@ -1025,7 +1025,9 @@ mod tests {
     #[test]
     fn needs_result_columns_for_select_and_returning() {
         assert!(sql_needs_result_columns("SELECT 1"));
-        assert!(sql_needs_result_columns("  with x as (select 1) select * from x"));
+        assert!(sql_needs_result_columns(
+            "  with x as (select 1) select * from x"
+        ));
         assert!(sql_needs_result_columns(
             "INSERT INTO t(a) VALUES (1) RETURNING a"
         ));
@@ -1097,7 +1099,7 @@ mod tests {
         let with_close = json.len() + 2;
         assert!(with_close > 10);
         assert!(matches!(
-            ensure_batch_room(&vec![0u8; 9], 10),
+            ensure_batch_room(&[0u8; 9], 10),
             Err(ExecuteError::ResponseTooLarge)
         ));
     }

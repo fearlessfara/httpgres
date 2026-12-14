@@ -73,7 +73,6 @@ impl IdleWait {
             acquired: false,
         }
     }
-
 }
 
 #[cfg(test)]
@@ -193,53 +192,51 @@ mod tests {
         }
 
         async fn acquire(self: &Arc<Self>, timeout: Duration) -> Result<u32, &'static str> {
+            // Fairness: when waiters exist, new arrivals must queue.
+            if !self.wait.has_waiters() {
+                if let Some(id) = self.try_take() {
+                    return Ok(id);
+                }
+            }
+
+            self.try_admit().map_err(|_| "overloaded")?;
+            struct Admit<'a>(&'a FakePool);
+            impl Drop for Admit<'_> {
+                fn drop(&mut self) {
+                    self.0.release_admit();
+                }
+            }
+            let _admit = Admit(self);
+
+            let mut guard = self.wait.begin_wait();
             loop {
-                // Fairness: when waiters exist, new arrivals must queue.
-                if !self.wait.has_waiters() {
-                    if let Some(id) = self.try_take() {
-                        return Ok(id);
+                let taken = Mutex::new(None);
+                let wr = self
+                    .wait
+                    .wait_for(timeout, || async {
+                        if let Some(id) = self.try_take() {
+                            *taken.lock().unwrap() = Some(id);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .await;
+
+                match wr {
+                    WaitResult::Ready => {
+                        guard.mark_acquired();
+                        return Ok(taken.lock().unwrap().take().expect("Ready"));
                     }
-                }
-
-                self.try_admit().map_err(|_| "overloaded")?;
-                struct Admit<'a>(&'a FakePool);
-                impl Drop for Admit<'_> {
-                    fn drop(&mut self) {
-                        self.0.release_admit();
-                    }
-                }
-                let _admit = Admit(self);
-
-                let mut guard = self.wait.begin_wait();
-                loop {
-                    let taken = Mutex::new(None);
-                    let wr = self
-                        .wait
-                        .wait_for(timeout, || async {
-                            if let Some(id) = self.try_take() {
-                                *taken.lock().unwrap() = Some(id);
-                                true
-                            } else {
-                                false
-                            }
-                        })
-                        .await;
-
-                    match wr {
-                        WaitResult::Ready => {
+                    WaitResult::Notified => {
+                        if let Some(id) = self.try_take() {
                             guard.mark_acquired();
-                            return Ok(taken.lock().unwrap().take().expect("Ready"));
+                            return Ok(id);
                         }
-                        WaitResult::Notified => {
-                            if let Some(id) = self.try_take() {
-                                guard.mark_acquired();
-                                return Ok(id);
-                            }
-                            // Same WaitGuard session; re-register Notified.
-                            continue;
-                        }
-                        WaitResult::Timeout => return Err("timeout"),
+                        // Same WaitGuard session; re-register Notified.
+                        continue;
                     }
+                    WaitResult::Timeout => return Err("timeout"),
                 }
             }
         }
@@ -250,13 +247,11 @@ mod tests {
         let pool = FakePool::new();
         pool.push_idle(1);
 
-        let got = tokio::time::timeout(
-            Duration::from_secs(1),
-            pool.acquire(Duration::from_secs(1)),
-        )
-        .await
-        .expect("join")
-        .expect("acquire");
+        let got =
+            tokio::time::timeout(Duration::from_secs(1), pool.acquire(Duration::from_secs(1)))
+                .await
+                .expect("join")
+                .expect("acquire");
         assert_eq!(got, 1);
     }
 

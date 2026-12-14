@@ -62,11 +62,19 @@ pub struct ServeArgs {
     pub max_pools: usize,
 
     /// Max pending acquire waiters per identity pool (`0` = unlimited).
-    #[arg(long, env = "HTTPGRES_MAX_PENDING_ACQUIRES_PER_POOL", default_value_t = 0)]
+    #[arg(
+        long,
+        env = "HTTPGRES_MAX_PENDING_ACQUIRES_PER_POOL",
+        default_value_t = 0
+    )]
     pub max_pending_acquires_per_pool: usize,
 
     /// Max pending acquire waiters process-wide (`0` = unlimited).
-    #[arg(long, env = "HTTPGRES_MAX_PENDING_ACQUIRES_GLOBAL", default_value_t = 0)]
+    #[arg(
+        long,
+        env = "HTTPGRES_MAX_PENDING_ACQUIRES_GLOBAL",
+        default_value_t = 0
+    )]
     pub max_pending_acquires_global: usize,
 
     /// Query / idle-in-transaction timeout in milliseconds (HTTP SQL pools).
@@ -244,11 +252,7 @@ pub struct ServeArgs {
     pub detailed_timing_logs: bool,
 
     /// Sample rate (0–100) for detailed stage logs when detailed logs are off.
-    #[arg(
-        long,
-        env = "HTTPGRES_DETAILED_TIMING_SAMPLE_PCT",
-        default_value_t = 0
-    )]
+    #[arg(long, env = "HTTPGRES_DETAILED_TIMING_SAMPLE_PCT", default_value_t = 0)]
     pub detailed_timing_sample_pct: u8,
 
     /// Log when total request duration exceeds this threshold in µs (`0` = off).

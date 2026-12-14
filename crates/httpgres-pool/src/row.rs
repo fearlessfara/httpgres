@@ -405,8 +405,7 @@ impl RowEncodePlan {
             .iter()
             .map(|f| f.name.len() + f.format.len() + 32)
             .sum();
-        cols
-            + fields
+        cols + fields
             + self.fields_json.len()
             + self.command_verb.len()
             + std::mem::size_of::<Self>()
@@ -493,9 +492,7 @@ pub(crate) fn sql_needs_result_columns(sql: &str) -> bool {
     let verb = command_verb_from_sql(sql);
     match verb.as_str() {
         "SELECT" | "WITH" | "VALUES" | "TABLE" | "SHOW" | "EXPLAIN" => true,
-        "INSERT" | "UPDATE" | "DELETE" | "MERGE" => {
-            sql.to_ascii_uppercase().contains("RETURNING")
-        }
+        "INSERT" | "UPDATE" | "DELETE" | "MERGE" => sql.to_ascii_uppercase().contains("RETURNING"),
         _ => false,
     }
 }
@@ -1910,7 +1907,10 @@ mod tests {
 
     #[test]
     fn command_verb_helpers() {
-        assert_eq!(command_verb_from_sql("  insert into t values (1)"), "INSERT");
+        assert_eq!(
+            command_verb_from_sql("  insert into t values (1)"),
+            "INSERT"
+        );
         assert_eq!(command_tag_for_verb("INSERT", 2), "INSERT 0 2");
         assert_eq!(command_tag_for_query("SELECT 1", 1), "SELECT 1");
     }

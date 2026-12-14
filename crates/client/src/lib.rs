@@ -206,9 +206,7 @@ impl Client {
         let Some(hook) = &self.on_diagnostics else {
             return;
         };
-        let entries = server_timing
-            .map(parse_server_timing)
-            .unwrap_or_default();
+        let entries = server_timing.map(parse_server_timing).unwrap_or_default();
         hook(&RequestDiagnostics {
             client_duration: started.elapsed(),
             response_bytes,

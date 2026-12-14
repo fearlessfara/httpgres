@@ -428,12 +428,18 @@ impl PoolManagerInner {
     }
 
     fn inc_waiting(&self) {
-        let n = self.waiting.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+        let n = self
+            .waiting
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
         metrics::gauge!("httpgres_pool_waiting_requests").set(n as f64);
     }
 
     fn dec_waiting(&self) {
-        let n = self.waiting.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
+        let n = self
+            .waiting
+            .fetch_sub(1, Ordering::Relaxed)
+            .saturating_sub(1);
         metrics::gauge!("httpgres_pool_waiting_requests").set(n as f64);
     }
 }
@@ -465,10 +471,7 @@ struct AdmissionGuard<'a> {
 }
 
 impl<'a> AdmissionGuard<'a> {
-    fn try_enter(
-        inner: &'a PoolManagerInner,
-        pool: &'a IdentityPool,
-    ) -> Result<Self, PoolError> {
+    fn try_enter(inner: &'a PoolManagerInner, pool: &'a IdentityPool) -> Result<Self, PoolError> {
         let mut guard = Self {
             inner,
             pool,
@@ -478,13 +481,9 @@ impl<'a> AdmissionGuard<'a> {
 
         let max_global = inner.config.max_pending_acquires_global;
         if max_global > 0 {
-            let prev = inner
-                .pending_acquires_global
-                .fetch_add(1, Ordering::AcqRel);
+            let prev = inner.pending_acquires_global.fetch_add(1, Ordering::AcqRel);
             if prev >= max_global {
-                inner
-                    .pending_acquires_global
-                    .fetch_sub(1, Ordering::AcqRel);
+                inner.pending_acquires_global.fetch_sub(1, Ordering::AcqRel);
                 metrics::counter!("httpgres_pool_acquire_total", "result" => "overloaded")
                     .increment(1);
                 return Err(PoolError::AcquireOverloaded);

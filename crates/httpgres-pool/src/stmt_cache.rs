@@ -117,9 +117,7 @@ impl StmtLru {
         while self.map.len() >= max {
             if let Some(old_key) = self.order.pop_front() {
                 if let Some(old_stmt) = self.map.remove(&old_key) {
-                    self.plan_bytes = self
-                        .plan_bytes
-                        .saturating_sub(old_stmt.approx_plan_bytes());
+                    self.plan_bytes = self.plan_bytes.saturating_sub(old_stmt.approx_plan_bytes());
                     evicted = Some((old_key, old_stmt));
                 }
             } else {

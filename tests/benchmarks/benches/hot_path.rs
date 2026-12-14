@@ -35,7 +35,14 @@ fn bench_ws_buffer_copy(c: &mut Criterion) {
     group.warm_up_time(Duration::from_millis(300));
     group.measurement_time(Duration::from_secs(2));
     // Frame sizes from the Phase 10 brief (plus 256 KiB stress).
-    for size in [4 * 1024usize, 8 * 1024, 16 * 1024, 32 * 1024, 64 * 1024, 256 * 1024] {
+    for size in [
+        4 * 1024usize,
+        8 * 1024,
+        16 * 1024,
+        32 * 1024,
+        64 * 1024,
+        256 * 1024,
+    ] {
         let src = vec![0xABu8; size];
         group.throughput(Throughput::Bytes(size as u64));
         group.bench_with_input(BenchmarkId::new("to_vec", size), &size, |b, _| {

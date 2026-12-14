@@ -51,8 +51,10 @@ async fn handle_sql_inner(
     body: Bytes,
 ) -> axum::response::Response {
     let started = Instant::now();
-    let mut timing = RequestTiming::default();
-    timing.request_bytes = body.len() as u64;
+    let mut timing = RequestTiming {
+        request_bytes: body.len() as u64,
+        ..Default::default()
+    };
     metrics::counter!("httpgres_requests_total", "endpoint" => "sql").increment(1);
 
     {
@@ -218,13 +220,7 @@ async fn handle_sql_inner(
             timing.finalize_gateway_estimate(total);
             timing.record_histograms("sql", total);
             let duration_us = timing::as_us(total);
-            timing::maybe_log_request_timing(
-                &state.timing,
-                &timing,
-                "/sql",
-                duration_us,
-                "error",
-            );
+            timing::maybe_log_request_timing(&state.timing, &timing, "/sql", duration_us, "error");
             audit::sql_event(
                 state.audit_log,
                 SqlAudit::basic(
@@ -304,13 +300,7 @@ async fn handle_sql_inner(
                 duration_us,
                 "sql ok"
             );
-            timing::maybe_log_request_timing(
-                &state.timing,
-                &timing,
-                "/sql",
-                duration_us,
-                "ok",
-            );
+            timing::maybe_log_request_timing(&state.timing, &timing, "/sql", duration_us, "ok");
             audit::sql_event(
                 state.audit_log,
                 SqlAudit::basic(
@@ -337,13 +327,7 @@ async fn handle_sql_inner(
         Err(err) => {
             timing.finalize_gateway_estimate(total);
             timing.record_histograms("sql", total);
-            timing::maybe_log_request_timing(
-                &state.timing,
-                &timing,
-                "/sql",
-                duration_us,
-                "error",
-            );
+            timing::maybe_log_request_timing(&state.timing, &timing, "/sql", duration_us, "error");
             let neon = err.to_neon_error();
             audit::sql_event(
                 state.audit_log,
