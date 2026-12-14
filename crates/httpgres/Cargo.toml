@@ -25,6 +25,10 @@ otel = [
     "dep:opentelemetry-otlp",
     "dep:tracing-opentelemetry",
 ]
+# Optional allocators for Phase 10 A/B measurement only. Default binary keeps
+# the system allocator; enable one feature at a time when comparing.
+mimalloc = ["dep:mimalloc"]
+jemalloc = ["dep:tikv-jemallocator"]
 
 [dependencies]
 anyhow = { workspace = true }
@@ -56,3 +60,6 @@ opentelemetry = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true }
 tracing-opentelemetry = { workspace = true, optional = true }
+
+mimalloc = { version = "0.1", default-features = false, features = ["local_dynamic_tls"], optional = true }
+tikv-jemallocator = { version = "0.6", optional = true }
