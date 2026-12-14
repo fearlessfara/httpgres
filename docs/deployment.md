@@ -21,15 +21,20 @@ Configuration defaults live in `.env.example`.
 
 ### Image build
 
+The default image is a multi-stage **distroless** runtime (`gcr.io/distroless/cc-debian13:nonroot`) built from `rust:1-trixie`. A `debug` target adds busybox for troubleshooting.
+
 ```bash
 docker build -t httpgres:local .
+docker build --target debug -t httpgres:debug .
 docker run --rm -p 8080:8080 \
   -e HTTPGRES_UPSTREAM_HOST=host.docker.internal \
   -e HTTPGRES_TLS_TERMINATED_EXTERNALLY=true \
   httpgres:local
 ```
 
-Multi-architecture images (`linux/amd64`, `linux/arm64`) are prepared via `.github/workflows/docker.yml`. Registry push is **off by default** until authorised — see [distribution.md](distribution.md).
+Multi-architecture images (`linux/amd64`, `linux/arm64`) are prepared via `.github/workflows/docker.yml` (runtime + debug). Registry push is **off by default** until authorised — see [distribution.md](distribution.md).
+
+**Image size / cold-start:** pending measurement (record digest-pinned image size and gateway `/health` cold-start once measured on CI or a lab host; do not invent numbers).
 
 ## Cloudflare Tunnel
 

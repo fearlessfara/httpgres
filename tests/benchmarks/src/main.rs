@@ -2,6 +2,7 @@
 //!
 //! Measures real wall-clock samples only. Never invents numbers.
 
+mod aggregate;
 mod resources;
 mod stats;
 mod workloads;
@@ -10,12 +11,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use aggregate::{aggregate, classify_http_err, classify_status, AggregateInput};
 use anyhow::{bail, Context, Result};
 use base64::Engine;
 use clap::Parser;
 use httpgres_bridge::{Bridge, BridgeConfig};
 use resources::{discover_gateway_pid, merge_delta, sample_gateway};
-use stats::{summarize, RunResult};
+use stats::{RunResult, WorkerOutcome};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio_postgres::types::ToSql;
@@ -74,8 +76,16 @@ struct Args {
     concurrency: String,
 
     /// Warm iterations per worker (after one warmup query). Heavy workloads clamp lower.
+    /// Ignored as a stop condition when `--duration-secs` > 0 (still logged as the
+    /// configured default).
     #[arg(long, default_value_t = 100)]
     iterations: u32,
+
+    /// Sustained measurement window in seconds per (workload, transport, concurrency).
+    /// When > 0, each worker loops until the wall clock expires instead of a fixed
+    /// iteration count (preferred for high-c honesty; 30–60s recommended).
+    #[arg(long, default_value_t = 0)]
+    duration_secs: u64,
 
     #[arg(long, default_value_t = false)]
     fail_fast: bool,
@@ -253,6 +263,7 @@ async fn main() -> Result<()> {
     println!("  pgbouncer={}:{}", env.pgbouncer_host, env.pgbouncer_port);
     println!("  gateway_pid={:?}", env.gateway_pid);
     println!("  iterations/worker(default)={}", args.iterations);
+    println!("  duration_secs={}", args.duration_secs);
     println!("  concurrency={:?}", concurrencies);
     println!(
         "  workloads={}",
@@ -309,7 +320,7 @@ async fn main() -> Result<()> {
 
             for &conc in &conc_list {
                 let iters = workload.iterations_for(args.iterations);
-                match run_one(&env, *transport, workload, conc, iters).await {
+                match run_one(&env, *transport, workload, conc, iters, args.duration_secs).await {
                     Ok(r) => {
                         print_result(&r);
                         results.push(r);
@@ -338,6 +349,7 @@ async fn main() -> Result<()> {
                 "pg": format!("{}:{}", env.pg_host, env.pg_port),
                 "pgbouncer": format!("{}:{}", env.pgbouncer_host, env.pgbouncer_port),
                 "iterations_per_worker_default": args.iterations,
+                "duration_secs": args.duration_secs,
                 "concurrency": concurrencies,
                 "suite": args.suite,
                 "workloads": workloads.iter().map(|w| w.id).collect::<Vec<_>>(),
@@ -351,7 +363,14 @@ async fn main() -> Result<()> {
     }
 
     if let Some(path) = &args.md_out {
-        let md = render_markdown(&results, &skipped, &env, args.iterations, &concurrencies);
+        let md = render_markdown(
+            &results,
+            &skipped,
+            &env,
+            args.iterations,
+            args.duration_secs,
+            &concurrencies,
+        );
         std::fs::write(path, md).with_context(|| format!("write {path}"))?;
         println!("wrote Markdown {}", path);
     }
@@ -407,8 +426,12 @@ fn host_meta() -> serde_json::Value {
 }
 
 fn print_result(r: &RunResult) {
+    let pct = r
+        .sample_completion_pct
+        .map(|p| format!("{p:.0}%"))
+        .unwrap_or_else(|| "-".into());
     println!(
-        "{:<28} {:<22} c={:<4} p50={:>7}µs p95={:>7}µs p99={:>7}µs p999={:>7}µs qps={:>8.1} err={}",
+        "{:<28} {:<22} c={:<4} p50={:>7}µs p95={:>7}µs p99={:>7}µs p999={:>7}µs qps={:>8.1} ok={}/{}/{} fail={} samp%={} err={}",
         r.transport,
         r.workload,
         r.concurrency,
@@ -417,8 +440,39 @@ fn print_result(r: &RunResult) {
         r.warm.p99_us,
         r.warm.p999_us,
         r.qps,
+        r.success,
+        r.completed,
+        r.attempted,
+        r.failed,
+        pct,
         r.errors,
     );
+    if r.failed > 0 {
+        if let Some(n) = r.notes.iter().find(|n| {
+            n.starts_with("client:")
+                || n.starts_with("gateway:")
+                || n.starts_with("worker setup")
+                || n.starts_with("pg:")
+        }) {
+            println!("    note: {n}");
+        }
+    }
+}
+
+fn measurement_deadline(duration_secs: u64) -> Option<Instant> {
+    if duration_secs > 0 {
+        Some(Instant::now() + Duration::from_secs(duration_secs))
+    } else {
+        None
+    }
+}
+
+fn should_continue(deadline: Option<Instant>, iter: u32, iterations: u32) -> bool {
+    if let Some(d) = deadline {
+        Instant::now() < d
+    } else {
+        iter < iterations
+    }
 }
 
 async fn run_one(
@@ -427,6 +481,7 @@ async fn run_one(
     workload: &Workload,
     concurrency: u32,
     iterations: u32,
+    duration_secs: u64,
 ) -> Result<RunResult> {
     let before = sample_gateway(env.gateway_pid);
     let mut result = match transport {
@@ -439,6 +494,7 @@ async fn run_one(
                 workload,
                 concurrency,
                 iterations,
+                duration_secs,
                 false,
             )
             .await
@@ -452,6 +508,7 @@ async fn run_one(
                 workload,
                 concurrency,
                 iterations,
+                duration_secs,
                 true,
             )
             .await
@@ -468,24 +525,67 @@ async fn run_one(
                 workload,
                 concurrency,
                 iterations,
+                duration_secs,
                 false,
             )
             .await
         }
         Transport::Http1Neon => {
-            run_http(env, false, transport, workload, concurrency, iterations).await
+            run_http(
+                env,
+                false,
+                transport,
+                workload,
+                concurrency,
+                iterations,
+                duration_secs,
+            )
+            .await
         }
         Transport::Http2Neon => {
-            run_http(env, true, transport, workload, concurrency, iterations).await
+            run_http(
+                env,
+                true,
+                transport,
+                workload,
+                concurrency,
+                iterations,
+                duration_secs,
+            )
+            .await
         }
         Transport::NativeV1 => {
-            run_native_v1(env, transport, workload, concurrency, iterations).await
+            run_native_v1(
+                env,
+                transport,
+                workload,
+                concurrency,
+                iterations,
+                duration_secs,
+            )
+            .await
         }
         Transport::OfficialClient => {
-            run_official_client(env, transport, workload, concurrency, iterations).await
+            run_official_client(
+                env,
+                transport,
+                workload,
+                concurrency,
+                iterations,
+                duration_secs,
+            )
+            .await
         }
         Transport::WebsocketBridge => {
-            run_websocket_bridge(env, transport, workload, concurrency, iterations).await
+            run_websocket_bridge(
+                env,
+                transport,
+                workload,
+                concurrency,
+                iterations,
+                duration_secs,
+            )
+            .await
         }
     }?;
     let after = sample_gateway(env.gateway_pid);
@@ -534,6 +634,7 @@ fn rewrite_body_cache_miss(body: &serde_json::Value, n: u64) -> serde_json::Valu
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 async fn run_pg(
     env: &BenchEnv,
     host: &str,
@@ -542,6 +643,7 @@ async fn run_pg(
     workload: &Workload,
     concurrency: u32,
     iterations: u32,
+    duration_secs: u64,
     prepared: bool,
 ) -> Result<RunResult> {
     let (user, password, database, _) = identity_for(env, workload);
@@ -589,103 +691,104 @@ async fn run_pg(
     let wall = Instant::now();
     let sem = Arc::new(Semaphore::new(concurrency as usize));
     let mut handles = Vec::new();
-    let mut errors = 0u64;
     let counter = Arc::new(AtomicU64::new(1));
+    let deadline = measurement_deadline(duration_secs);
 
     for _ in 0..concurrency {
         let permit = sem.clone().acquire_owned().await?;
         let conn_str = conn_str.clone();
         let sql = sql.to_string();
-        let workload_id = workload.id.to_string();
         let param_count = workload.pg_param_count;
         let body = workload.body.clone();
         let counter = Arc::clone(&counter);
         handles.push(tokio::spawn(async move {
             let _permit = permit;
-            let (client, connection) = tokio_postgres::connect(&conn_str, NoTls).await?;
+            let (client, connection) = match tokio_postgres::connect(&conn_str, NoTls).await {
+                Ok(v) => v,
+                Err(e) => return Err(format!("pg: connect {e}")),
+            };
             tokio::spawn(async move {
                 let _ = connection.await;
             });
 
             let warm_sql = rewrite_cache_miss(&sql, 0);
             if prepared {
-                let stmt = client.prepare(&warm_sql).await?;
-                exec_pg_once(&client, Some(&stmt), &warm_sql, param_count, &body).await?;
-            } else {
-                exec_pg_once(&client, None, &warm_sql, param_count, &body).await?;
+                let stmt = match client.prepare(&warm_sql).await {
+                    Ok(s) => s,
+                    Err(e) => return Err(format!("pg: prepare warmup {e}")),
+                };
+                if let Err(e) =
+                    exec_pg_once(&client, Some(&stmt), &warm_sql, param_count, &body).await
+                {
+                    return Err(format!("pg: warmup {e:#}"));
+                }
+            } else if let Err(e) = exec_pg_once(&client, None, &warm_sql, param_count, &body).await
+            {
+                return Err(format!("pg: warmup {e:#}"));
             }
 
-            let mut samples = Vec::with_capacity(iterations as usize);
+            let mut outcome = WorkerOutcome::default();
             let mut stmt = if prepared && !sql.contains("__CACHE_MISS__") {
-                Some(client.prepare(&sql).await?)
+                match client.prepare(&sql).await {
+                    Ok(s) => Some(s),
+                    Err(e) => {
+                        outcome.push_failure(format!("pg: prepare {e}"));
+                        None
+                    }
+                }
             } else {
                 None
             };
 
-            for _ in 0..iterations {
+            let mut iter = 0u32;
+            while should_continue(deadline, iter, iterations) {
+                iter = iter.saturating_add(1);
                 let n = counter.fetch_add(1, Ordering::Relaxed);
                 let q = rewrite_cache_miss(&sql, n);
                 if prepared && sql.contains("__CACHE_MISS__") {
-                    stmt = Some(client.prepare(&q).await?);
+                    match client.prepare(&q).await {
+                        Ok(s) => stmt = Some(s),
+                        Err(e) => {
+                            outcome.push_failure(format!("pg: prepare miss {e}"));
+                            continue;
+                        }
+                    }
                 }
                 let t0 = Instant::now();
-                exec_pg_once(&client, stmt.as_ref(), &q, param_count, &body).await?;
-                samples.push(t0.elapsed().as_nanos() as u64);
+                match exec_pg_once(&client, stmt.as_ref(), &q, param_count, &body).await {
+                    Ok(()) => outcome.push_success(t0.elapsed().as_nanos() as u64),
+                    Err(e) => outcome.push_failure(format!("pg: query {e:#}")),
+                }
             }
-            Ok::<_, anyhow::Error>((samples, workload_id))
+            Ok(outcome)
         }));
     }
 
-    let mut all = Vec::new();
-    let mut err_notes = Vec::new();
+    let mut workers = Vec::with_capacity(handles.len());
     for h in handles {
-        match h.await? {
-            Ok((mut s, _)) => all.append(&mut s),
-            Err(e) => {
-                errors += 1;
-                if err_notes.len() < 3 {
-                    err_notes.push(format!("{e:#}"));
-                }
-            }
+        match h.await {
+            Ok(Ok(o)) => workers.push(Ok(o)),
+            Ok(Err(e)) => workers.push(Err(e)),
+            Err(e) => workers.push(Err(format!("join: {e}"))),
         }
     }
     let wall_secs = wall.elapsed().as_secs_f64();
-    let warm = summarize(&mut all);
-    let qps = if wall_secs > 0.0 {
-        warm.samples as f64 / wall_secs
-    } else {
-        0.0
-    };
-
-    let mut notes = vec![format!(
-        "libpq/tokio-postgres via {host}:{port} prepared={prepared}"
-    )];
-    notes.extend(err_notes);
-
-    if errors > 0 && warm.samples == 0 {
-        bail!(
-            "{}@{} failed all workers: {}",
-            transport.id(),
-            concurrency,
-            notes.join("; ")
-        );
-    }
-
-    Ok(RunResult {
-        transport: transport.id().into(),
-        workload: workload.id.into(),
+    Ok(aggregate(AggregateInput {
+        transport: transport.id(),
+        workload: workload.id,
         concurrency,
         iterations_per_worker: iterations,
+        duration_secs,
         init_time_us: Some(init_us),
         first_query_us: Some(first_us),
-        warm,
-        qps,
         wall_secs,
-        errors,
         expect_error: workload.expect_error,
         resources: sample_gateway(env.gateway_pid),
-        notes,
-    })
+        base_notes: vec![format!(
+            "libpq/tokio-postgres via {host}:{port} prepared={prepared}"
+        )],
+        workers,
+    }))
 }
 
 #[derive(Debug)]
@@ -790,6 +893,7 @@ async fn run_http(
     workload: &Workload,
     concurrency: u32,
     iterations: u32,
+    duration_secs: u64,
 ) -> Result<RunResult> {
     let (_, _, _, conn_uri) = identity_for(env, workload);
     let mut builder = reqwest::Client::builder().pool_max_idle_per_host(concurrency as usize);
@@ -833,7 +937,7 @@ async fn run_http(
         bail!("first HTTP failed for {}", workload.id);
     }
 
-    let mut notes = vec![if http2 {
+    let notes = vec![if http2 {
         "reqwest http2_prior_knowledge → POST /sql".into()
     } else {
         "reqwest http1_only → POST /sql (Neon-compatible)".into()
@@ -848,6 +952,7 @@ async fn run_http(
     let body = Arc::new(body);
     let expect_error = workload.expect_error;
     let counter = Arc::new(AtomicU64::new(1));
+    let deadline = measurement_deadline(duration_secs);
 
     for _ in 0..concurrency {
         let permit = sem.clone().acquire_owned().await?;
@@ -863,26 +968,35 @@ async fn run_http(
             } else {
                 body.as_ref().clone()
             };
-            let warm = client
+            let warm = match client
                 .post(url.as_str())
                 .header("Neon-Connection-String", conn_uri.as_str())
                 .header("Neon-Raw-Text-Output", "true")
                 .header("Neon-Array-Mode", "true")
                 .json(&warm_body)
                 .send()
-                .await?;
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => return Err(classify_http_err(&e)),
+            };
             let warm_ok = warm.status().is_success();
-            let _ = warm.bytes().await?;
+            let warm_code = warm.status().as_u16();
+            if let Err(e) = warm.bytes().await {
+                return Err(classify_http_err(&e));
+            }
             if expect_error {
                 if warm_ok {
-                    bail!("warmup unexpectedly succeeded");
+                    return Err("warmup unexpectedly succeeded".into());
                 }
             } else if !warm_ok {
-                bail!("warmup HTTP failed");
+                return Err(classify_status(warm_code));
             }
 
-            let mut samples = Vec::with_capacity(iterations as usize);
-            for _ in 0..iterations {
+            let mut outcome = WorkerOutcome::default();
+            let mut iter = 0u32;
+            while should_continue(deadline, iter, iterations) {
+                iter = iter.saturating_add(1);
                 let n = counter.fetch_add(1, Ordering::Relaxed);
                 let req_body = if cache_miss {
                     rewrite_body_cache_miss(body.as_ref(), n)
@@ -890,65 +1004,67 @@ async fn run_http(
                     body.as_ref().clone()
                 };
                 let t0 = Instant::now();
-                let res = client
+                let res = match client
                     .post(url.as_str())
                     .header("Neon-Connection-String", conn_uri.as_str())
                     .header("Neon-Raw-Text-Output", "true")
                     .header("Neon-Array-Mode", "true")
                     .json(&req_body)
                     .send()
-                    .await?;
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(e) => {
+                        outcome.push_failure(classify_http_err(&e));
+                        continue;
+                    }
+                };
+                let code = res.status().as_u16();
                 let ok = res.status().is_success();
-                let _ = res.bytes().await?;
+                if let Err(e) = res.bytes().await {
+                    outcome.push_failure(classify_http_err(&e));
+                    continue;
+                }
+                let latency = t0.elapsed().as_nanos() as u64;
                 if expect_error {
                     if ok {
-                        bail!("expected error");
+                        outcome.push_failure("expected error");
+                    } else {
+                        outcome.push_success(latency);
                     }
-                } else if !ok {
-                    bail!("HTTP error");
+                } else if ok {
+                    outcome.push_success(latency);
+                } else {
+                    outcome.push_failure(classify_status(code));
                 }
-                samples.push(t0.elapsed().as_nanos() as u64);
             }
-            Ok::<_, anyhow::Error>(samples)
+            Ok(outcome)
         }));
     }
 
-    let mut all = Vec::new();
-    let mut errors = 0u64;
+    let mut workers = Vec::with_capacity(handles.len());
     for h in handles {
-        match h.await? {
-            Ok(mut s) => all.append(&mut s),
-            Err(e) => {
-                errors += 1;
-                if notes.len() < 6 {
-                    notes.push(format!("{e:#}"));
-                }
-            }
+        match h.await {
+            Ok(Ok(o)) => workers.push(Ok(o)),
+            Ok(Err(e)) => workers.push(Err(e)),
+            Err(e) => workers.push(Err(format!("join: {e}"))),
         }
     }
     let wall_secs = wall.elapsed().as_secs_f64();
-    let warm = summarize(&mut all);
-    let qps = if wall_secs > 0.0 {
-        warm.samples as f64 / wall_secs
-    } else {
-        0.0
-    };
-
-    Ok(RunResult {
-        transport: transport.id().into(),
-        workload: workload.id.into(),
+    Ok(aggregate(AggregateInput {
+        transport: transport.id(),
+        workload: workload.id,
         concurrency,
         iterations_per_worker: iterations,
+        duration_secs,
         init_time_us: Some(init_us),
         first_query_us: Some(first_us),
-        warm,
-        qps,
         wall_secs,
-        errors,
         expect_error: workload.expect_error,
         resources: sample_gateway(env.gateway_pid),
-        notes,
-    })
+        base_notes: notes,
+        workers,
+    }))
 }
 
 async fn run_native_v1(
@@ -957,6 +1073,7 @@ async fn run_native_v1(
     workload: &Workload,
     concurrency: u32,
     iterations: u32,
+    duration_secs: u64,
 ) -> Result<RunResult> {
     let (user, password, database, _) = identity_for(env, workload);
     let client = reqwest::Client::builder()
@@ -1004,7 +1121,8 @@ async fn run_native_v1(
     let body = Arc::new(body);
     let expect_error = workload.expect_error;
     let counter = Arc::new(AtomicU64::new(1));
-    let mut notes = vec!["POST /v1/query with Basic auth".into()];
+    let deadline = measurement_deadline(duration_secs);
+    let notes = vec!["POST /v1/query with Basic auth".into()];
 
     for _ in 0..concurrency {
         let permit = sem.clone().acquire_owned().await?;
@@ -1021,24 +1139,33 @@ async fn run_native_v1(
             } else {
                 body.as_ref().clone()
             };
-            let warm = client
+            let warm = match client
                 .post(url.as_str())
                 .header("Authorization", auth.as_str())
                 .header("X-HTTPgres-Database", db.as_str())
                 .json(&warm_body)
                 .send()
-                .await?;
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => return Err(classify_http_err(&e)),
+            };
             let warm_ok = warm.status().is_success();
-            let _ = warm.bytes().await?;
+            let warm_code = warm.status().as_u16();
+            if let Err(e) = warm.bytes().await {
+                return Err(classify_http_err(&e));
+            }
             if expect_error {
                 if warm_ok {
-                    bail!("warmup unexpectedly succeeded");
+                    return Err("warmup unexpectedly succeeded".into());
                 }
             } else if !warm_ok {
-                bail!("warmup failed");
+                return Err(classify_status(warm_code));
             }
-            let mut samples = Vec::with_capacity(iterations as usize);
-            for _ in 0..iterations {
+            let mut outcome = WorkerOutcome::default();
+            let mut iter = 0u32;
+            while should_continue(deadline, iter, iterations) {
+                iter = iter.saturating_add(1);
                 let n = counter.fetch_add(1, Ordering::Relaxed);
                 let req_body = if cache_miss {
                     rewrite_body_cache_miss(body.as_ref(), n)
@@ -1046,64 +1173,66 @@ async fn run_native_v1(
                     body.as_ref().clone()
                 };
                 let t0 = Instant::now();
-                let res = client
+                let res = match client
                     .post(url.as_str())
                     .header("Authorization", auth.as_str())
                     .header("X-HTTPgres-Database", db.as_str())
                     .json(&req_body)
                     .send()
-                    .await?;
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(e) => {
+                        outcome.push_failure(classify_http_err(&e));
+                        continue;
+                    }
+                };
+                let code = res.status().as_u16();
                 let ok = res.status().is_success();
-                let _ = res.bytes().await?;
+                if let Err(e) = res.bytes().await {
+                    outcome.push_failure(classify_http_err(&e));
+                    continue;
+                }
+                let latency = t0.elapsed().as_nanos() as u64;
                 if expect_error {
                     if ok {
-                        bail!("expected error");
+                        outcome.push_failure("expected error");
+                    } else {
+                        outcome.push_success(latency);
                     }
-                } else if !ok {
-                    bail!("HTTP error");
+                } else if ok {
+                    outcome.push_success(latency);
+                } else {
+                    outcome.push_failure(classify_status(code));
                 }
-                samples.push(t0.elapsed().as_nanos() as u64);
             }
-            Ok::<_, anyhow::Error>(samples)
+            Ok(outcome)
         }));
     }
 
-    let mut all = Vec::new();
-    let mut errors = 0u64;
+    let mut workers = Vec::with_capacity(handles.len());
     for h in handles {
-        match h.await? {
-            Ok(mut s) => all.append(&mut s),
-            Err(e) => {
-                errors += 1;
-                if notes.len() < 6 {
-                    notes.push(format!("{e:#}"));
-                }
-            }
+        match h.await {
+            Ok(Ok(o)) => workers.push(Ok(o)),
+            Ok(Err(e)) => workers.push(Err(e)),
+            Err(e) => workers.push(Err(format!("join: {e}"))),
         }
     }
     let wall_secs = wall.elapsed().as_secs_f64();
-    let warm = summarize(&mut all);
-    let qps = if wall_secs > 0.0 {
-        warm.samples as f64 / wall_secs
-    } else {
-        0.0
-    };
-
-    Ok(RunResult {
-        transport: transport.id().into(),
-        workload: workload.id.into(),
+    Ok(aggregate(AggregateInput {
+        transport: transport.id(),
+        workload: workload.id,
         concurrency,
         iterations_per_worker: iterations,
+        duration_secs,
         init_time_us: Some(0),
         first_query_us: Some(first_us),
-        warm,
-        qps,
         wall_secs,
-        errors,
         expect_error: workload.expect_error,
         resources: sample_gateway(env.gateway_pid),
-        notes,
-    })
+        base_notes: notes,
+        workers,
+    }))
 }
 
 async fn run_official_client(
@@ -1112,14 +1241,30 @@ async fn run_official_client(
     workload: &Workload,
     concurrency: u32,
     iterations: u32,
+    duration_secs: u64,
 ) -> Result<RunResult> {
     if workload.shape == RequestShape::Batch {
-        // Official client supports batch via client.batch — exercise it.
-        return run_official_batch(env, transport, workload, concurrency, iterations).await;
+        return run_official_batch(
+            env,
+            transport,
+            workload,
+            concurrency,
+            iterations,
+            duration_secs,
+        )
+        .await;
     }
     if workload.expect_error {
-        // Still hit the endpoint and treat failure as success samples.
-        return run_http(env, false, transport, workload, concurrency, iterations).await;
+        return run_http(
+            env,
+            false,
+            transport,
+            workload,
+            concurrency,
+            iterations,
+            duration_secs,
+        )
+        .await;
     }
 
     let (_, _, _, conn_uri) = identity_for(env, workload);
@@ -1158,6 +1303,7 @@ async fn run_official_client(
     let sql = sql.to_string();
     let cache_miss = workload.id == "prep_cache_miss";
     let counter = Arc::new(AtomicU64::new(1));
+    let deadline = measurement_deadline(duration_secs);
 
     for _ in 0..concurrency {
         let permit = sem.clone().acquire_owned().await?;
@@ -1168,56 +1314,59 @@ async fn run_official_client(
         let counter = Arc::clone(&counter);
         handles.push(tokio::spawn(async move {
             let _permit = permit;
-            let client = httpgres_client::Client::builder(conn_uri)
+            let client = match httpgres_client::Client::builder(conn_uri)
                 .endpoint(gateway)
                 .build()
-                .await?;
-            let _ = client.query(&sql, &param_slice).await?;
-            let mut samples = Vec::with_capacity(iterations as usize);
-            for _ in 0..iterations {
+                .await
+            {
+                Ok(c) => c,
+                Err(e) => return Err(format!("client: build {e:#}")),
+            };
+            if let Err(e) = client.query(&sql, &param_slice).await {
+                return Err(format!("client: warmup {e:#}"));
+            }
+            let mut outcome = WorkerOutcome::default();
+            let mut iter = 0u32;
+            while should_continue(deadline, iter, iterations) {
+                iter = iter.saturating_add(1);
                 let n = counter.fetch_add(1, Ordering::Relaxed);
                 let q = rewrite_cache_miss(&sql, n);
                 let t0 = Instant::now();
-                let _ = client
+                match client
                     .query(if cache_miss { &q } else { &sql }, &param_slice)
-                    .await?;
-                samples.push(t0.elapsed().as_nanos() as u64);
+                    .await
+                {
+                    Ok(_) => outcome.push_success(t0.elapsed().as_nanos() as u64),
+                    Err(e) => outcome.push_failure(format!("client: query {e:#}")),
+                }
             }
-            Ok::<_, anyhow::Error>(samples)
+            Ok(outcome)
         }));
     }
 
-    let mut all = Vec::new();
-    let mut errors = 0u64;
+    let mut workers = Vec::with_capacity(handles.len());
     for h in handles {
-        match h.await? {
-            Ok(mut s) => all.append(&mut s),
-            Err(_) => errors += 1,
+        match h.await {
+            Ok(Ok(o)) => workers.push(Ok(o)),
+            Ok(Err(e)) => workers.push(Err(e)),
+            Err(e) => workers.push(Err(format!("join: {e}"))),
         }
     }
     let wall_secs = wall.elapsed().as_secs_f64();
-    let warm = summarize(&mut all);
-    let qps = if wall_secs > 0.0 {
-        warm.samples as f64 / wall_secs
-    } else {
-        0.0
-    };
-
-    Ok(RunResult {
-        transport: transport.id().into(),
-        workload: workload.id.into(),
+    Ok(aggregate(AggregateInput {
+        transport: transport.id(),
+        workload: workload.id,
         concurrency,
         iterations_per_worker: iterations,
+        duration_secs,
         init_time_us: Some(init_us),
         first_query_us: Some(first_us),
-        warm,
-        qps,
         wall_secs,
-        errors,
         expect_error: false,
         resources: sample_gateway(env.gateway_pid),
-        notes: vec!["httpgres-client crate → Neon-compatible POST /sql".into()],
-    })
+        base_notes: vec!["httpgres-client crate → Neon-compatible POST /sql".into()],
+        workers,
+    }))
 }
 
 async fn run_official_batch(
@@ -1226,8 +1375,8 @@ async fn run_official_batch(
     workload: &Workload,
     concurrency: u32,
     iterations: u32,
+    duration_secs: u64,
 ) -> Result<RunResult> {
-    // Drive batch via raw HTTP to avoid client API mismatch; still labels as official path note.
     let mut r = run_http(
         env,
         false,
@@ -1235,10 +1384,14 @@ async fn run_official_batch(
         workload,
         concurrency,
         iterations,
+        duration_secs,
     )
     .await?;
     r.transport = transport.id().into();
-    r.notes = vec!["batch via Neon POST /sql (official client batch parity path)".into()];
+    r.notes.insert(
+        0,
+        "batch via Neon POST /sql (official client batch parity path)".into(),
+    );
     Ok(r)
 }
 
@@ -1252,6 +1405,7 @@ async fn run_websocket_bridge(
     workload: &Workload,
     concurrency: u32,
     iterations: u32,
+    duration_secs: u64,
 ) -> Result<RunResult> {
     let (user, password, database, _) = identity_for(env, workload);
     let sql = workload
@@ -1290,7 +1444,6 @@ async fn run_websocket_bridge(
     });
     let init_us = init_start.elapsed().as_micros() as u64;
     let first_start = Instant::now();
-    // Simple query path for WS (extended query can hit delayed-ACK stalls).
     let _ = probe.simple_query(sql).await?;
     let first_us = first_start.elapsed().as_micros() as u64;
     drop(probe);
@@ -1298,58 +1451,60 @@ async fn run_websocket_bridge(
     let wall = Instant::now();
     let sem = Arc::new(Semaphore::new(concurrency as usize));
     let mut handles = Vec::new();
+    let deadline = measurement_deadline(duration_secs);
     for _ in 0..concurrency {
         let permit = sem.clone().acquire_owned().await?;
         let conn_str = conn_str.clone();
         let sql = sql.to_string();
         handles.push(tokio::spawn(async move {
             let _permit = permit;
-            let (client, connection) = tokio_postgres::connect(&conn_str, NoTls).await?;
+            let (client, connection) = match tokio_postgres::connect(&conn_str, NoTls).await {
+                Ok(v) => v,
+                Err(e) => return Err(format!("pg: ws connect {e}")),
+            };
             tokio::spawn(async move {
                 let _ = connection.await;
             });
-            let _ = client.simple_query(&sql).await?;
-            let mut samples = Vec::with_capacity(iterations as usize);
-            for _ in 0..iterations {
-                let t0 = Instant::now();
-                let _ = client.simple_query(&sql).await?;
-                samples.push(t0.elapsed().as_nanos() as u64);
+            if let Err(e) = client.simple_query(&sql).await {
+                return Err(format!("pg: ws warmup {e}"));
             }
-            Ok::<_, anyhow::Error>(samples)
+            let mut outcome = WorkerOutcome::default();
+            let mut iter = 0u32;
+            while should_continue(deadline, iter, iterations) {
+                iter = iter.saturating_add(1);
+                let t0 = Instant::now();
+                match client.simple_query(&sql).await {
+                    Ok(_) => outcome.push_success(t0.elapsed().as_nanos() as u64),
+                    Err(e) => outcome.push_failure(format!("pg: ws query {e}")),
+                }
+            }
+            Ok(outcome)
         }));
     }
 
-    let mut all = Vec::new();
-    let mut errors = 0u64;
+    let mut workers = Vec::with_capacity(handles.len());
     for h in handles {
-        match h.await? {
-            Ok(mut s) => all.append(&mut s),
-            Err(_) => errors += 1,
+        match h.await {
+            Ok(Ok(o)) => workers.push(Ok(o)),
+            Ok(Err(e)) => workers.push(Err(e)),
+            Err(e) => workers.push(Err(format!("join: {e}"))),
         }
     }
     let wall_secs = wall.elapsed().as_secs_f64();
-    let warm = summarize(&mut all);
-    let qps = if wall_secs > 0.0 {
-        warm.samples as f64 / wall_secs
-    } else {
-        0.0
-    };
-
-    Ok(RunResult {
-        transport: transport.id().into(),
-        workload: workload.id.into(),
+    Ok(aggregate(AggregateInput {
+        transport: transport.id(),
+        workload: workload.id,
         concurrency,
         iterations_per_worker: iterations,
+        duration_secs,
         init_time_us: Some(init_us),
         first_query_us: Some(first_us),
-        warm,
-        qps,
         wall_secs,
-        errors,
         expect_error: false,
         resources: sample_gateway(env.gateway_pid),
-        notes: vec!["tokio-postgres simple_query via local TCP bridge → WS /v2".into()],
-    })
+        base_notes: vec!["tokio-postgres simple_query via local TCP bridge → WS /v2".into()],
+        workers,
+    }))
 }
 
 fn render_markdown(
@@ -1357,6 +1512,7 @@ fn render_markdown(
     skipped: &[String],
     env: &BenchEnv,
     iterations: u32,
+    duration_secs: u64,
     concurrencies: &[u32],
 ) -> String {
     let mut md = String::new();
@@ -1369,10 +1525,13 @@ fn render_markdown(
         env.pgbouncer_host, env.pgbouncer_port
     ));
     md.push_str(&format!("- Default iterations/worker: `{iterations}`\n"));
+    md.push_str(&format!(
+        "- Duration secs (0=iteration mode): `{duration_secs}`\n"
+    ));
     md.push_str(&format!("- Concurrency: `{concurrencies:?}`\n"));
     md.push_str(&format!("- Generated (unix): `{}`\n\n", chrono_like_now()));
-    md.push_str("| Transport | Workload | Conc | p50 µs | p95 µs | p99 µs | p99.9 µs | QPS | Errors | RSS kB | CPUΔ | CPU/req |\n");
-    md.push_str("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    md.push_str("| Transport | Workload | Conc | p50 µs | p95 µs | p99 µs | p99.9 µs | QPS | Attempted | Success | Failed | Samp% | Sustained c | RSS kB |\n");
+    md.push_str("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
     for r in results {
         let rss = r
             .resources
@@ -1380,20 +1539,16 @@ fn render_markdown(
             .and_then(|x| x.peak_rss_kb.or(x.gateway_rss_kb))
             .map(|v| v.to_string())
             .unwrap_or_else(|| "-".into());
-        let cpu_delta = r
-            .resources
-            .as_ref()
-            .and_then(|x| x.gateway_cpu_delta)
-            .map(|v| v.to_string())
+        let samp = r
+            .sample_completion_pct
+            .map(|p| format!("{p:.1}"))
             .unwrap_or_else(|| "-".into());
-        let cpu_per = r
-            .resources
-            .as_ref()
-            .and_then(|x| x.cpu_units_per_request)
-            .map(|v| format!("{v:.4}"))
+        let sust = r
+            .sustained_concurrency
+            .map(|c| format!("{c:.1}"))
             .unwrap_or_else(|| "-".into());
         md.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {:.1} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {:.1} | {} | {} | {} | {} | {} | {} |\n",
             r.transport,
             r.workload,
             r.concurrency,
@@ -1402,10 +1557,12 @@ fn render_markdown(
             r.warm.p99_us,
             r.warm.p999_us,
             r.qps,
-            r.errors,
+            r.attempted,
+            r.success,
+            r.failed,
+            samp,
+            sust,
             rss,
-            cpu_delta,
-            cpu_per
         ));
     }
     if !skipped.is_empty() {
@@ -1414,5 +1571,9 @@ fn render_markdown(
             md.push_str(&format!("- `{s}`\n"));
         }
     }
+    md.push_str("\n## Honesty notes\n\n");
+    md.push_str("- Workers stay alive after request failures; `failed` is request-level.\n");
+    md.push_str("- QPS uses `success / wall_secs` only.\n");
+    md.push_str("- Rows with `Samp%` ≪ 100% (iteration mode) or high `failed` are incomplete loads — do not treat as saturated capacity.\n");
     md
 }

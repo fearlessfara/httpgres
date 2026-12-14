@@ -15,6 +15,9 @@ START_GATEWAY="${HTTPGRES_BENCH_START_GATEWAY:-1}"
 ITERATIONS="${HTTPGRES_PERF_ITERATIONS:-80}"
 CONCURRENCY="${HTTPGRES_PERF_CONCURRENCY:-1,4,16,32,64}"
 TRANSPORTS="${HTTPGRES_PERF_TRANSPORTS:-direct_postgres,direct_postgres_prepared,httpgres_http1_neon,httpgres_native_v1,httpgres_official_client,httpgres_websocket_bridge}"
+# Empty or 0 = iteration mode (default). Set HTTPGRES_BENCH_DURATION_SECS for
+# sustained wall-clock windows (preferred for high-c honesty).
+DURATION_SECS="${HTTPGRES_BENCH_DURATION_SECS:-0}"
 OUT_DIR="${HTTPGRES_PERF_OUT:-docs}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 RUN_DIR="${HTTPGRES_PERF_RUN_DIR:-/tmp/httpgres-perf/${STAMP}}"
@@ -117,6 +120,12 @@ cargo build -p httpgres-benchmarks --release
 JSON_OUT="$RUN_DIR/performance-baseline.json"
 MD_OUT="$RUN_DIR/performance-baseline.md"
 
+DURATION_ARGS=()
+if [[ -n "$DURATION_SECS" && "$DURATION_SECS" != "0" ]]; then
+  DURATION_ARGS+=(--duration-secs "$DURATION_SECS")
+  echo "==> duration-secs=${DURATION_SECS}"
+fi
+
 echo "==> running suite=${SUITE} concurrency=${CONCURRENCY}"
 ./target/release/httpgres-bench \
   --gateway "$GATEWAY" \
@@ -128,6 +137,7 @@ echo "==> running suite=${SUITE} concurrency=${CONCURRENCY}"
   --concurrency "$CONCURRENCY" \
   --iterations "$ITERATIONS" \
   --transports "$TRANSPORTS" \
+  "${DURATION_ARGS[@]}" \
   --json-out "$JSON_OUT" \
   --md-out "$MD_OUT"
 

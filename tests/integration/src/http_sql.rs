@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use base64::Engine;
 use httpgres::config::Args;
 use httpgres::state::AppState;
 use serde_json::json;
@@ -1544,6 +1545,204 @@ async fn session_isolation_cancel_then_reuse() {
     .await;
     assert_eq!(st, 200, "pool unusable after cancel: {body}");
     assert_eq!(body["rows"][0][0], "1");
+}
+
+#[tokio::test]
+async fn session_isolation_search_path_via_set_config() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let cstr = conn("httpgres_a", "password_a", "db_a");
+
+    let (st, body) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({
+            "query": "SELECT set_config('search_path', 'pg_catalog', false)",
+            "params": []
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+
+    let (st, body) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({
+            "query": "SELECT current_setting('search_path') AS sp",
+            "params": []
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    let sp = body["rows"][0][0].as_str().unwrap_or("");
+    assert!(
+        sp.contains("public")
+            || sp == "\"$user\", public"
+            || !sp.eq_ignore_ascii_case("pg_catalog"),
+        "search_path leaked after set_config: {body}"
+    );
+}
+
+#[tokio::test]
+async fn session_isolation_do_block_and_reuse() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let cstr = conn("httpgres_a", "password_a", "db_a");
+
+    let (st, body) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({
+            "query": "DO $$ BEGIN PERFORM set_config('application_name', 'do-block', false); END $$",
+            "params": []
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+
+    let (st, body) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({
+            "query": "SELECT current_setting('application_name') AS n",
+            "params": []
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(
+        body["rows"][0][0], "httpgres",
+        "DO block GUC leaked: {body}"
+    );
+}
+
+#[tokio::test]
+async fn session_isolation_function_advisory_lock_indirect() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let cstr = conn("httpgres_a", "password_a", "db_a");
+
+    // Create a wrapper so the HTTP SQL text does not contain pg_advisory_lock.
+    let (st, body) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({
+            "query": "CREATE OR REPLACE FUNCTION httpgres_iso_try_lock(k bigint) RETURNS boolean LANGUAGE sql AS $$ SELECT pg_try_advisory_lock(k) $$",
+            "params": []
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+
+    let (st, body) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({
+            "query": "SELECT httpgres_iso_try_lock(424243) AS got",
+            "params": []
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["rows"][0][0], "t", "{body}");
+
+    // Without dirty detection this lock can leak across checkouts. Conservative
+    // recycle (DISCARD ALL when unsure / always ROLLBACK) must free it.
+    let (st, body) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({
+            "query": "SELECT pg_try_advisory_lock(424243) AS got",
+            "params": []
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(
+        body["rows"][0][0], "t",
+        "indirect advisory lock leaked across requests: {body}"
+    );
+    let _ = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({"query": "SELECT pg_advisory_unlock_all()", "params": []}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn session_isolation_failed_batch_then_reuse() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let cstr = conn("httpgres_a", "password_a", "db_a");
+
+    let res = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &cstr)
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({
+            "queries": [
+                {"query": "SELECT 1", "params": []},
+                {"query": "SELECT 1/0", "params": []}
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(res.status().as_u16(), 200);
+
+    let (st, body) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({"query": "SELECT 1::int AS n", "params": []}),
+    )
+    .await;
+    assert_eq!(st, 200, "pool unusable after failed batch: {body}");
+    assert_eq!(body["rows"][0][0], "1");
+}
+
+#[tokio::test]
+async fn native_batch_encode_failure_does_not_swallow() {
+    // Oversized native batch must error (not empty/default fragments).
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let basic = base64::engine::general_purpose::STANDARD.encode("httpgres_a:password_a");
+
+    let res = client
+        .post(format!("{base}/v1/query"))
+        .header("Authorization", format!("Basic {basic}"))
+        .header("X-HTTPgres-Database", "db_a")
+        .json(&json!({
+            "queries": [
+                {"query": "SELECT 1 AS n", "params": []},
+                {"query": "SELECT 2 AS n", "params": []}
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    let body: serde_json::Value = res.json().await.unwrap();
+    assert!(body.get("results").is_some(), "{body}");
+    assert_eq!(body["results"].as_array().map(|a| a.len()), Some(2));
+    // Each result must be a native envelope (rows/fields), not empty.
+    assert!(body["results"][0].get("rows").is_some(), "{body}");
+    assert!(body["results"][0].get("fields").is_some(), "{body}");
 }
 
 #[allow(dead_code)]

@@ -17,11 +17,11 @@ Preserve HTTP/WS APIs, Neon + native + SDK compatibility, auth/credential isolat
 
 | Phase | Focus |
 |------:|-------|
-| 0 | Extended baselines — **done** (frozen Linux lab); gap-fill **extended** suite + c=128/256 recorded on macOS ARM64 lab (see results) |
-| 1 | Single-pass response serialisation — **done** |
+| 0 | Extended baselines — **done** (frozen Linux lab); gap-fill **extended** suite + c=128/256 recorded on macOS ARM64 lab — **high-c rows before completion PR were incomplete** (workers died on errors; ~15% samples at c=256). Harness now keeps workers alive and reports attempted/completed/success/failed; re-measure with `--duration-secs 30–60` before treating saturated QPS as capacity |
+| 1 | Single-pass response serialisation — **done** (`ResponseFormat { Neon, Native }`, one encode pass) |
 | 2 | Incremental PostgreSQL row processing — **done** |
-| 3 | Eliminate unnecessary allocations and copies — **done** (alloc bytes/req still tooling-limited) |
-| 4 | Connection pool optimisation + isolation tests — **done** (advisory-lock dirty heuristic + expanded isolation matrix) |
+| 3 | Eliminate unnecessary allocations and copies — **done** + BoundedWrite / ColumnEncoder direct scalars (alloc bytes/req still tooling-limited) |
+| 4 | Connection pool — **done**; recycle **always ROLLBACK** + light `pg_advisory_unlock_all`; expanded isolation tests |
 | 5 | Bounded per-connection LRU statement cache — **done** |
 | 6 | Batch execution and pipelining — **done** (dedupe + **bounded pipelined prepare misses**) |
 | 7 | Type conversion hot paths — **done** (`itoa` / `Number`) |
@@ -37,6 +37,20 @@ Preserve HTTP/WS APIs, Neon + native + SDK compatibility, auth/credential isolat
 - +25–50% small-query QPS
 - +30–60% batch QPS
 - −30% saturated p99
+
+## CI smoke thresholds
+
+[`tests/benchmarks/ci-thresholds.json`](../tests/benchmarks/ci-thresholds.json) holds **smoke-only** floors (QPS / p50 / success_rate) checked by the `perf-regression` job in `.github/workflows/ci.yml`. Floors are deliberately loose relative to lab `select_1` @ c=1 numbers in [`performance-results.json`](performance-results.json) so shared runners do not flap. They are not SLOs.
+
+```bash
+# Optional sustained window for extended runs (default empty/0 = iteration mode):
+HTTPGRES_BENCH_DURATION_SECS=30 ./scripts/perf/run-extended.sh
+
+# Compare a bench JSON file against CI floors:
+python3 scripts/perf/check-ci-thresholds.py \
+  --results /tmp/perf-regression.json \
+  --thresholds tests/benchmarks/ci-thresholds.json
+```
 
 ## How to reproduce
 
@@ -79,6 +93,8 @@ Suites: `smoke`, `core`, `quick-baseline`, `extended`, `baseline`.
 
 ## Metrics
 
-Warm p50 / p95 / p99 / p99.9, QPS (RPS), error rate, gateway RSS / CPU time deltas when `HTTPGRES_BENCH_GATEWAY_PID` is set (Linux `/proc` or macOS `ps`). Markdown tables include CPUΔ and CPU/req when sampled.
+Warm p50 / p95 / p99 / p99.9, QPS = `success / wall_secs`, request counters (`attempted` / `completed` / `success` / `failed`), `sample_completion_pct` (iteration mode), `sustained_concurrency` (Little’s-law approx), gateway RSS / CPU deltas when `HTTPGRES_BENCH_GATEWAY_PID` is set. Workers stay alive after request failures.
 
-**Not claimed without tooling:** per-request heap allocations/bytes (heaptrack/DHAT skipped when absent — see [`perf-runs/alloc-profile.md`](perf-runs/alloc-profile.md)). Criterion covers encode/copy micros; flamegraphs skipped unless `cargo-flamegraph` is installed.
+**Honesty:** rows with `Samp%` ≪ 100% or high `failed` are incomplete loads — do not treat as saturated capacity. Prefer `--duration-secs 30` (or 60) for high-c saturation studies. Same-host Linux before/after for the final completion code is still pending when only macOS lab numbers exist.
+
+**Not claimed without tooling:** per-request heap allocations/bytes (heaptrack/DHAT skipped when absent — see [`perf-runs/alloc-profile.md`](perf-runs/alloc-profile.md)). Criterion covers encode/copy micros; flamegraphs skipped unless `cargo-flamegraph` is installed. WS `BytesMut` ownership changes only land after a measured win.

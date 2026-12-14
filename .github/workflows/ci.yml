@@ -353,3 +353,65 @@ jobs:
           ./tests/benchmarks/scripts/run-benchmarks.sh
       - name: Criterion smoke
         run: cargo bench -p httpgres-benchmarks --bench smoke -- --quick
+
+  # Lightweight regression guard: select_1 @ c=1 with loose smoke floors.
+  # Thresholds in tests/benchmarks/ci-thresholds.json (not SLOs).
+  perf-regression:
+    runs-on: ubuntu-latest
+    needs: rust
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Init Postgres roles
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+          until PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -c 'SELECT 1' >/dev/null 2>&1; do sleep 1; done
+          PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -f examples/docker-compose/init.sql
+      - name: Build gateway + bench (release)
+        run: cargo build --release -p httpgres -p httpgres-benchmarks
+      - name: Start gateway
+        run: |
+          ./target/release/httpgres \
+            --listen-addr 127.0.0.1:8080 \
+            --upstream-host 127.0.0.1 \
+            --upstream-port 5432 \
+            --trusted-local \
+            --log-format text \
+            >/tmp/httpgres-perf-regression-gateway.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:8080/health && break
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:8080/health
+      - name: Bench smoke (select_1, short duration)
+        run: |
+          ./target/release/httpgres-bench \
+            --gateway http://127.0.0.1:8080 \
+            --pg-host 127.0.0.1 \
+            --pg-port 5432 \
+            --pgbouncer-port 0 \
+            --suite smoke \
+            --concurrency 1 \
+            --duration-secs 5 \
+            --transports httpgres_http1_neon \
+            --json-out /tmp/perf-regression.json \
+            --md-out /tmp/perf-regression.md
+      - name: Check CI thresholds
+        run: |
+          chmod +x scripts/perf/check-ci-thresholds.py
+          python3 scripts/perf/check-ci-thresholds.py \
+            --results /tmp/perf-regression.json \
+            --thresholds tests/benchmarks/ci-thresholds.json

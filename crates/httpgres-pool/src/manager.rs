@@ -10,7 +10,8 @@ use tokio_postgres::{Client, Config, NoTls, Statement};
 use tracing::{debug, warn};
 
 use crate::budget::{BudgetPermit, ConnectionBudget};
-use crate::stmt_cache::StmtLru;
+use crate::session::sql_may_dirty_session;
+use crate::stmt_cache::{CachedStmt, StmtLru};
 use crate::tls::UpstreamTls;
 
 #[derive(Debug, Clone)]
@@ -164,28 +165,30 @@ impl PooledClient {
     }
 
     /// Prepare with a per-connection LRU cache (survives light recycle).
-    pub async fn prepare_cached(&mut self, sql: &str) -> Result<Statement, PoolError> {
-        if let Some(stmt) = self.stmts.get(sql) {
+    /// Also returns cached SQL dirty classification (computed once per miss).
+    pub async fn prepare_cached(&mut self, sql: &str) -> Result<(Statement, bool), PoolError> {
+        if let Some(cached) = self.stmts.get(sql) {
             metrics::counter!("httpgres_stmt_cache_total", "result" => "hit").increment(1);
-            return Ok(stmt);
+            return Ok((cached.stmt, cached.may_dirty));
         }
         metrics::counter!("httpgres_stmt_cache_total", "result" => "miss").increment(1);
         let max = self.manager.config.max_cached_statements.max(1);
+        let may_dirty = sql_may_dirty_session(sql);
         let stmt = self
             .client()
             .prepare(sql)
             .await
             .map_err(PoolError::Postgres)?;
-        if self
-            .stmts
-            .insert(sql.to_string(), stmt.clone(), max)
-            .is_some()
-        {
+        let entry = CachedStmt {
+            stmt: stmt.clone(),
+            may_dirty,
+        };
+        if self.stmts.insert(sql.to_string(), entry, max).is_some() {
             // Evicted handle is dropped; server-side prepare is cleared on
             // DISCARD ALL / connection close (bounded by max_cached_statements).
             metrics::counter!("httpgres_stmt_cache_total", "result" => "evict").increment(1);
         }
-        Ok(stmt)
+        Ok((stmt, may_dirty))
     }
 
     /// Resolve many SQL strings: cache hits first, then bounded pipelined
@@ -212,12 +215,12 @@ impl PooledClient {
             }
         }
 
-        let mut by_sql: HashMap<&str, Statement> = HashMap::with_capacity(unique_order.len());
+        let mut by_sql: HashMap<&str, CachedStmt> = HashMap::with_capacity(unique_order.len());
         let mut misses: Vec<&str> = Vec::new();
         for sql in &unique_order {
-            if let Some(stmt) = self.stmts.get(sql) {
+            if let Some(cached) = self.stmts.get(sql) {
                 metrics::counter!("httpgres_stmt_cache_total", "result" => "hit").increment(1);
-                by_sql.insert(*sql, stmt);
+                by_sql.insert(*sql, cached);
             } else {
                 misses.push(*sql);
             }
@@ -237,15 +240,19 @@ impl PooledClient {
             };
             for (sql, result) in chunk.iter().zip(prepared) {
                 let stmt = result.map_err(PoolError::Postgres)?;
+                let entry = CachedStmt {
+                    stmt: stmt.clone(),
+                    may_dirty: sql_may_dirty_session(sql),
+                };
                 if self
                     .stmts
-                    .insert((*sql).to_string(), stmt.clone(), max)
+                    .insert((*sql).to_string(), entry.clone(), max)
                     .is_some()
                 {
                     metrics::counter!("httpgres_stmt_cache_total", "result" => "evict")
                         .increment(1);
                 }
-                by_sql.insert(*sql, stmt);
+                by_sql.insert(*sql, entry);
             }
         }
 
@@ -254,7 +261,7 @@ impl PooledClient {
             out.push(
                 by_sql
                     .get(sql)
-                    .cloned()
+                    .map(|c| c.stmt.clone())
                     .expect("every SQL prepared or cached"),
             );
         }
@@ -770,16 +777,17 @@ impl PoolManagerInner {
             return;
         }
 
-        // ROLLBACK when the checkout may have left an open/aborted transaction
-        // (batch, cancel, dirty session). Clean single-statement success paths
-        // skip the round-trip. DISCARD ALL remains reserved for dirty sessions
-        // so prepared-statement caches survive the common HTTP SELECT/DML path.
-        if dirty || needs_rollback {
-            if let Err(e) = client.batch_execute("ROLLBACK").await {
-                debug!(error = %e, "rollback before recycle failed");
-                pool.idle_notify.notify_waiters();
-                return;
-            }
+        // Always ROLLBACK on recycle. Do not trust SQL-keyword heuristics to skip
+        // it: functions/procs, aborted txns, cancel, and indirect state can leave
+        // an open or aborted transaction that a "clean" SELECT path would miss.
+        // `needs_rollback` remains for metrics / callers that mark uncertainty;
+        // DISCARD ALL stays reserved for dirty sessions so prepared-statement
+        // caches survive the common HTTP SELECT/DML path.
+        let _ = needs_rollback;
+        if let Err(e) = client.batch_execute("ROLLBACK").await {
+            debug!(error = %e, "rollback before recycle failed");
+            pool.idle_notify.notify_waiters();
+            return;
         }
 
         if dirty {
@@ -802,11 +810,19 @@ impl PoolManagerInner {
                 pool.idle_notify.notify_waiters();
                 return;
             }
-        } else if needs_rollback {
-            metrics::counter!("httpgres_pool_recycle_total", "mode" => "light").increment(1);
         } else {
-            metrics::counter!("httpgres_pool_recycle_total", "mode" => "light_skip_rollback")
-                .increment(1);
+            // Light recycle keeps the prepared-statement cache, but session
+            // advisory locks survive ROLLBACK and are invisible when taken via
+            // user functions. HTTP checkouts must not leak them across requests.
+            if let Err(e) = client
+                .batch_execute("SELECT pg_advisory_unlock_all()")
+                .await
+            {
+                debug!(error = %e, "advisory unlock on light recycle failed");
+                pool.idle_notify.notify_waiters();
+                return;
+            }
+            metrics::counter!("httpgres_pool_recycle_total", "mode" => "light").increment(1);
         }
 
         let mut idle = pool.idle.lock().await;

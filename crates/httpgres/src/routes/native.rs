@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::Router;
-use httpgres_pool::{CancelOnDrop, ExecuteError, PoolError, QueryExecutor};
+use httpgres_pool::{CancelOnDrop, ExecuteError, PoolError, QueryExecutor, ResponseFormat};
 use httpgres_protocol::{
     parse_basic_auth, parse_connection_string, BatchOptions, CredentialIdentity, IsolationLevel,
     NativeQueryRequest, NeonQuery, ParsedCredentials,
@@ -226,25 +226,12 @@ async fn handle_query_inner(
             false,
             state.max_response_bytes,
             state.max_batch_queries,
-            true, // native rebuilds envelopes from structured rows
+            ResponseFormat::Native,
             deadline,
             &tls,
         )
         .await
-        .map(|batch| {
-            // Assemble native batch envelope from per-result native JSON fragments.
-            let mut buf = Vec::with_capacity(64);
-            buf.extend_from_slice(br#"{"results":["#);
-            for (i, r) in batch.results.iter().enumerate() {
-                if i > 0 {
-                    buf.push(b',');
-                }
-                let frag = httpgres_pool::encode_native_json(r).unwrap_or_default();
-                buf.extend_from_slice(&frag);
-            }
-            buf.extend_from_slice(b"]}");
-            buf
-        })
+        .map(|batch| batch.json)
     } else if let Some(query) = &req.query {
         QueryExecutor::execute_one_with_deadline(
             &mut pg,
@@ -253,15 +240,12 @@ async fn handle_query_inner(
             false,
             false,
             state.max_response_bytes,
-            true, // native rebuilds envelopes from structured rows
+            ResponseFormat::Native,
             deadline,
             &tls,
         )
         .await
-        .and_then(|r| {
-            httpgres_pool::encode_native_json(&r.result)
-                .map_err(httpgres_pool::ExecuteError::Encode)
-        })
+        .map(|r| r.json)
     } else {
         return with_no_store(
             (
