@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased]
+
+v0.7 performance, pooling, and observability work on `perf/v0.7-pooling-observability` (not released / not version-bumped yet).
+
+### Gateway / pool
+
+- Stage-level Prometheus histograms, `duration_us` audit fields, optional Server-Timing / slow-request logs
+- Fair pool waiters (`notify_one` + FIFO), pending-acquire admission limits
+- Light recycle collapsed to one `ROLLBACK; SELECT pg_catalog.pg_advisory_unlock_all()` exchange
+- Cached `RowEncodePlan` (escaped keys + column strategies) and broader direct PG→JSON
+- Optional `HTTPGRES_TYPED_ONESHOT` and configurable `HTTPGRES_BATCH_EXEC_PIPELINE_DEPTH`
+
+### Observability / CI / SDKs
+
+- Optional Grafana/Prometheus under `deploy/observability/`
+- `docs/metrics.md`, `docs/observability.md`, `docs/serverless.md`
+- `perf-compare` workflow + `scripts/perf/compare-bench-results.py`
+- SDK diagnostics hooks; WS `BytesMut` freeze path
+
 ## [0.6.0] — 2026-12-14
 
 v0.6 performance engineering milestone (#19–#22).
