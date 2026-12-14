@@ -15,16 +15,20 @@ Operational checklist for deploying HTTPgres. Deep dive: [threat-model.md](threa
 ## Should
 
 - Bind to loopback behind a local proxy when possible.
-- Set `HTTPGRES_TRUST_FORWARDED_HEADERS=true` only when a trusted proxy is the sole ingress.
-- Scrape `/metrics` on a private network; do not expose metrics publicly without access control.
-- Prefer `HTTPGRES_LOG_FORMAT=json` and ship logs without query parameter redaction gaps (passwords already omitted).
+- Set `HTTPGRES_TRUST_FORWARDED_HEADERS=true` only when a trusted proxy is the sole ingress; prefer `HTTPGRES_TRUSTED_PROXY_CIDRS` so only those peers may supply `X-Forwarded-For` / `X-Real-IP`.
+- Enable request rate limits (`HTTPGRES_RATE_LIMIT_*`) and keep `HTTPGRES_AUTH_MAX_CONCURRENT` bounded.
+- Optionally require gateway API keys (`HTTPGRES_API_KEYS`) in addition to Postgres passwords; scopes: `sql`, `metrics`, `ws`, `admin`.
+- Restrict WebSocket `Origin` with `HTTPGRES_WS_ALLOWED_ORIGINS` for browser clients.
+- Scrape `/metrics` via `HTTPGRES_MGMT_LISTEN_ADDR` on a private interface (or require the `metrics` API-key scope); do not expose metrics publicly without access control.
+- Set `HTTPGRES_CREDENTIAL_PEPPER` so pool identity digests are keyed per deployment.
+- Prefer `HTTPGRES_LOG_FORMAT=json`; audit events (`HTTPGRES_AUDIT_LOG`, target `httpgres_audit`) omit SQL parameters and credentials. SQL responses set `Cache-Control: no-store`.
 - Cap `HTTPGRES_MAX_CONNECTIONS` relative to Postgres `max_connections`.
 
 ## Must not
 
 - Automatically retry writes after ambiguous network failures.
 - Run with `HTTPGRES_TRUSTED_LOCAL=true` on a publicly reachable interface.
-- Claim mTLS or gateway bearer-token auth (not implemented).
+- Treat gateway API keys as a substitute for Postgres RBAC (they are an optional perimeter gate only).
 
 ## Upstream Postgres TLS
 

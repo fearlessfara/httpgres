@@ -29,7 +29,15 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .merge(ws::router())
         .merge(http_sql)
-        .merge(routes::ops::router())
+        .merge(routes::ops::router(state.expose_metrics_on_main))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+/// Management listener: health + ready + metrics only.
+pub fn mgmt_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .merge(routes::ops::router(true))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

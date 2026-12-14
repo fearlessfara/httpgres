@@ -50,6 +50,17 @@ fn test_args(port: u16) -> Args {
         auth_lockout_secs: 60,
         auth_tracker_max_keys: 10_000,
         otel_endpoint: None,
+        rate_limit_global_rps: 0,
+        rate_limit_per_ip_rps: 0,
+        rate_limit_per_identity_rps: 0,
+        rate_limit_window_ms: 1_000,
+        auth_max_concurrent: 32,
+        api_keys: String::new(),
+        trusted_proxy_cidrs: String::new(),
+        ws_allowed_origins: String::new(),
+        credential_pepper: None,
+        mgmt_listen_addr: None,
+        audit_log: true,
     }
 }
 
@@ -1145,6 +1156,186 @@ async fn oversized_request_rejected() {
         .await
         .unwrap();
     assert_eq!(res.status(), 413);
+}
+
+#[tokio::test]
+async fn sql_responses_set_cache_control_no_store() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let res = client
+        .post(format!("{base}/sql"))
+        .header(
+            "Neon-Connection-String",
+            conn("httpgres_a", "password_a", "db_a"),
+        )
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({"query": "SELECT 1::int AS n", "params": []}))
+        .send()
+        .await
+        .unwrap();
+    let status = res.status();
+    let cc = res
+        .headers()
+        .get("cache-control")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let body = res.text().await.unwrap_or_default();
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        cc.contains("no-store"),
+        "expected Cache-Control: no-store, got {cc:?}"
+    );
+}
+
+#[tokio::test]
+async fn rate_limit_per_ip_returns_429() {
+    let _ = httpgres::metrics::install_prometheus();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut args = test_args(port);
+    args.rate_limit_per_ip_rps = 2;
+    args.rate_limit_window_ms = 60_000;
+    let (base, _h) = spawn_server_with(args).await;
+    let client = reqwest::Client::new();
+    let body = json!({"query": "SELECT 1::int AS n", "params": []});
+    for i in 0..2 {
+        let res = client
+            .post(format!("{base}/sql"))
+            .header(
+                "Neon-Connection-String",
+                conn("httpgres_a", "password_a", "db_a"),
+            )
+            .header("Neon-Raw-Text-Output", "true")
+            .header("Neon-Array-Mode", "true")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200, "request {i} should succeed");
+    }
+    let res = client
+        .post(format!("{base}/sql"))
+        .header(
+            "Neon-Connection-String",
+            conn("httpgres_a", "password_a", "db_a"),
+        )
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 429);
+    assert!(res.headers().get("retry-after").is_some());
+}
+
+#[tokio::test]
+async fn api_key_required_when_configured() {
+    let _ = httpgres::metrics::install_prometheus();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut args = test_args(port);
+    args.api_keys = "test-secret-key:sql,metrics".into();
+    let (base, _h) = spawn_server_with(args).await;
+    let client = reqwest::Client::new();
+    let body = json!({"query": "SELECT 1::int AS n", "params": []});
+
+    let denied = client
+        .post(format!("{base}/sql"))
+        .header(
+            "Neon-Connection-String",
+            conn("httpgres_a", "password_a", "db_a"),
+        )
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), 401);
+
+    let allowed = client
+        .post(format!("{base}/sql"))
+        .header(
+            "Neon-Connection-String",
+            conn("httpgres_a", "password_a", "db_a"),
+        )
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .header("X-Api-Key", "test-secret-key")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        allowed.status(),
+        200,
+        "{}",
+        allowed.text().await.unwrap_or_default()
+    );
+
+    let metrics_denied = client.get(format!("{base}/metrics")).send().await.unwrap();
+    assert_eq!(metrics_denied.status(), 401);
+    let metrics_ok = client
+        .get(format!("{base}/metrics"))
+        .header("X-Api-Key", "test-secret-key")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(metrics_ok.status(), 200);
+}
+
+#[tokio::test]
+async fn trusted_proxy_cidr_ignores_xff_from_untrusted_peer() {
+    let _ = httpgres::metrics::install_prometheus();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut args = test_args(port);
+    args.trust_forwarded_headers = true;
+    // Only trust RFC1918 — loopback peer is NOT in this list, so XFF must be ignored.
+    args.trusted_proxy_cidrs = "10.0.0.0/8".into();
+    args.rate_limit_per_ip_rps = 1;
+    args.rate_limit_window_ms = 60_000;
+    let (base, _h) = spawn_server_with(args).await;
+    let client = reqwest::Client::new();
+    let body = json!({"query": "SELECT 1::int AS n", "params": []});
+
+    let first = client
+        .post(format!("{base}/sql"))
+        .header(
+            "Neon-Connection-String",
+            conn("httpgres_a", "password_a", "db_a"),
+        )
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .header("X-Forwarded-For", "203.0.113.9")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), 200);
+
+    // Same TCP peer (127.0.0.1) with a different claimed XFF — still rate-limited together.
+    let second = client
+        .post(format!("{base}/sql"))
+        .header(
+            "Neon-Connection-String",
+            conn("httpgres_a", "password_a", "db_a"),
+        )
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .header("X-Forwarded-For", "203.0.113.10")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), 429);
 }
 
 #[allow(dead_code)]

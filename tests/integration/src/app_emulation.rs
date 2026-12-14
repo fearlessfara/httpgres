@@ -53,6 +53,17 @@ fn test_args() -> Args {
         auth_lockout_secs: 60,
         auth_tracker_max_keys: 10_000,
         otel_endpoint: None,
+        rate_limit_global_rps: 0,
+        rate_limit_per_ip_rps: 0,
+        rate_limit_per_identity_rps: 0,
+        rate_limit_window_ms: 1_000,
+        auth_max_concurrent: 32,
+        api_keys: String::new(),
+        trusted_proxy_cidrs: String::new(),
+        ws_allowed_origins: String::new(),
+        credential_pepper: None,
+        mgmt_listen_addr: None,
+        audit_log: true,
     }
 }
 

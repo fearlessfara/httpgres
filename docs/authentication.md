@@ -51,10 +51,25 @@ Failed authentications are tracked per `(client IP, username)`:
 | `HTTPGRES_AUTH_LOCKOUT_SECS` | `60` | Lockout duration |
 | `HTTPGRES_AUTH_TRACKER_MAX_KEYS` | `10000` | Bound memory |
 | `HTTPGRES_TRUST_FORWARDED_HEADERS` | `false` | Honour `X-Forwarded-For` / `X-Real-IP` |
+| `HTTPGRES_TRUSTED_PROXY_CIDRS` | empty | When set, only these peer CIDRs may supply forwarded client IPs |
+| `HTTPGRES_RATE_LIMIT_GLOBAL_RPS` | `0` (off) | Process-wide request limit per window |
+| `HTTPGRES_RATE_LIMIT_PER_IP_RPS` | `0` (off) | Per-client-IP request limit |
+| `HTTPGRES_RATE_LIMIT_PER_IDENTITY_RPS` | `0` (off) | Per-Postgres-username request limit |
+| `HTTPGRES_RATE_LIMIT_WINDOW_MS` | `1000` | Rate-limit window |
+| `HTTPGRES_AUTH_MAX_CONCURRENT` | `32` | Cap concurrent Postgres auth / first-connect attempts |
+| `HTTPGRES_API_KEYS` | empty | Optional `key:scope,scope;…` perimeter keys (`sql`/`metrics`/`ws`/`admin`) |
+| `HTTPGRES_WS_ALLOWED_ORIGINS` | empty | WebSocket `Origin` allowlist (`*` or `https://…`) |
+| `HTTPGRES_CREDENTIAL_PEPPER` | unset | Keys credential identity digests used for pool partitioning |
+| `HTTPGRES_MGMT_LISTEN_ADDR` | unset | Separate listener for `/metrics` (removed from the main port when set) |
+| `HTTPGRES_AUDIT_LOG` | `true` | Structured audit events without SQL params / secrets |
 
-Locked-out clients receive HTTP `429` with `Retry-After`. Passwords and full connection strings are never logged.
+Locked-out or rate-limited clients receive HTTP `429` with `Retry-After`. Passwords and full connection strings are never logged. Password buffers are zeroized on drop.
 
-Lockout state is **in-process** (not shared across replicas). Combine with edge rate limits when running multiple pods.
+Lockout / rate-limit state is **in-process** (not shared across replicas). Combine with edge rate limits when running multiple pods.
+
+### Optional gateway API keys
+
+When `HTTPGRES_API_KEYS` is set, SQL and WebSocket upgrades require a matching key via `Authorization: Bearer <key>` or `X-Api-Key`. Postgres passwords remain mandatory for data access. For native `/v1/query`, if the API key uses Bearer, supply Postgres credentials with `X-HTTPgres-Connection-String` (Basic auth can still pair with `X-Api-Key`).
 
 ## Incorrect credentials
 
@@ -64,7 +79,7 @@ Lockout state is **in-process** (not shared across replicas). Combine with edge 
 ## What is not implemented
 
 - Mutual TLS client certificates
-- Gateway-level bearer tokens replacing Postgres passwords
-- Shared lockout store across replicas
+- Gateway API keys that replace Postgres passwords (keys are optional perimeter only)
+- Shared lockout / rate-limit store across replicas
 
 See [threat-model.md](threat-model.md) and [tls.md](tls.md).

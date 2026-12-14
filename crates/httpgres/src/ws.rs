@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{Query, State, WebSocketUpgrade};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
@@ -29,6 +30,10 @@ use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{debug, warn};
 
+use crate::api_key::ApiScope;
+use crate::audit::{self, AuditOutcome};
+use crate::client_addr::ClientAddr;
+use crate::security::{check_rate_limit, require_api_key};
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -112,23 +117,82 @@ pub fn router() -> Router<Arc<AppState>> {
 async fn upgrade_neon(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
+    client: ClientAddr,
+    headers: HeaderMap,
     Query(query): Query<NeonWsQuery>,
 ) -> impl IntoResponse {
     if query.address.is_some() {
         // Compatibility only — never use client-supplied hosts for dialing.
         metrics::counter!("httpgres_ws_address_param_ignored_total").increment(1);
     }
-    upgrade(ws, state)
+    upgrade(ws, state, client, headers)
 }
 
 async fn upgrade_native(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
+    client: ClientAddr,
+    headers: HeaderMap,
 ) -> impl IntoResponse {
-    upgrade(ws, state)
+    upgrade(ws, state, client, headers)
 }
 
-fn upgrade(ws: WebSocketUpgrade, state: Arc<AppState>) -> axum::response::Response {
+fn upgrade(
+    ws: WebSocketUpgrade,
+    state: Arc<AppState>,
+    client: ClientAddr,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    if let Err(resp) = require_api_key(&state, &headers, ApiScope::Ws) {
+        // Also accept Sql scope for WS when keys are configured without explicit ws.
+        if state.api_keys.enabled() {
+            if require_api_key(&state, &headers, ApiScope::Sql).is_err() {
+                audit::ws_event(
+                    state.audit_log,
+                    &client.ip,
+                    "",
+                    AuditOutcome::Rejected,
+                    "api_key",
+                );
+                return resp;
+            }
+        } else {
+            return resp;
+        }
+    }
+
+    let origin = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok());
+    if !state.ws_origins.allows(origin) {
+        metrics::counter!("httpgres_ws_rejected_total", "reason" => "origin").increment(1);
+        audit::ws_event(
+            state.audit_log,
+            &client.ip,
+            "",
+            AuditOutcome::Rejected,
+            "origin",
+        );
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({"message":"origin not allowed"})),
+        )
+            .into_response();
+    }
+
+    if let Err(resp) = check_rate_limit(&state, &client.ip, None) {
+        audit::ws_event(
+            state.audit_log,
+            &client.ip,
+            "",
+            AuditOutcome::RateLimited,
+            "rate_limit",
+        );
+        return resp;
+    }
+
+    audit::ws_event(state.audit_log, &client.ip, "", AuditOutcome::Ok, "upgrade");
+
     ws.max_frame_size(state.ws.max_message_bytes)
         .max_message_size(state.ws.max_message_bytes)
         .on_upgrade(move |socket| handle_socket(socket, state))

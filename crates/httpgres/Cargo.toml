@@ -47,6 +47,10 @@ tower-http = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
+ipnet = { workspace = true }
+zeroize = { workspace = true }
+subtle = { workspace = true }
+blake3 = { workspace = true }
 
 opentelemetry = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
