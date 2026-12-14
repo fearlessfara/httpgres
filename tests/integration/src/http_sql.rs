@@ -829,7 +829,12 @@ async fn warm_prepared_path_and_dirty_session_reset() {
             .send()
             .await
             .unwrap();
-        assert_eq!(res.status(), 200, "{}", res.text().await.unwrap_or_default());
+        assert_eq!(
+            res.status(),
+            200,
+            "{}",
+            res.text().await.unwrap_or_default()
+        );
     }
 
     // Dirties session → full DISCARD ALL on recycle.
@@ -842,7 +847,12 @@ async fn warm_prepared_path_and_dirty_session_reset() {
         .send()
         .await
         .unwrap();
-    assert_eq!(set.status(), 200, "{}", set.text().await.unwrap_or_default());
+    assert_eq!(
+        set.status(),
+        200,
+        "{}",
+        set.text().await.unwrap_or_default()
+    );
 
     // Next checkout should still work (session restored after full reset).
     let after = client
@@ -857,7 +867,12 @@ async fn warm_prepared_path_and_dirty_session_reset() {
         .send()
         .await
         .unwrap();
-    assert_eq!(after.status(), 200, "{}", after.text().await.unwrap_or_default());
+    assert_eq!(
+        after.status(),
+        200,
+        "{}",
+        after.text().await.unwrap_or_default()
+    );
     let body: serde_json::Value = after.json().await.unwrap();
     // Gateway restores application_name=httpgres after DISCARD ALL.
     assert_eq!(body["rows"][0][0], "httpgres");
