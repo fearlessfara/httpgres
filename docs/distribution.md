@@ -12,10 +12,12 @@ Public cuts: `v0.4.0` (type mapping) and `v0.5.0` (security hardening).
 
 | Target | Workflow | Default behaviour |
 |--------|----------|-------------------|
-| GHCR `ghcr.io/<owner>/httpgres` | `.github/workflows/docker.yml` | PR/main: amd64 smoke build, **no push**. Publishing a GitHub Release pushes multi-arch with `release_version`. |
+| GHCR `ghcr.io/<owner>/httpgres` | `.github/workflows/docker.yml` | PR/main: amd64 smoke for `runtime` + `debug` targets, **no push**. Publishing a GitHub Release pushes multi-arch with `release_version` (runtime tags + `-debug` suffix). |
 | Docker Hub | — | Documented only; enable a second `images:` entry when credentials exist. |
 
 Multi-arch platforms: `linux/amd64`, `linux/arm64`.
+
+Base images: builder `rust:1-trixie`, runtime `gcr.io/distroless/cc-debian13:nonroot`, debug `gcr.io/distroless/cc-debian13:debug-nonroot` (digests pinned in `Dockerfile`).
 
 OCI labels are set in the `Dockerfile` (`org.opencontainers.image.*`).
 

@@ -42,6 +42,8 @@ jobs:
         id: image
         with:
           context: .
+          file: ./Dockerfile
+          target: runtime
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=httpgres-${{ matrix.arch }}
