@@ -812,6 +812,73 @@ async fn physical_budget_shared_across_acquires() {
 }
 
 #[tokio::test]
+async fn warm_prepared_path_and_dirty_session_reset() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let cstr = conn("httpgres_a", "password_a", "db_a");
+
+    // Warm the prepared-statement cache with a repeated query.
+    for _ in 0..3 {
+        let res = client
+            .post(format!("{base}/sql"))
+            .header("Neon-Connection-String", &cstr)
+            .header("Neon-Raw-Text-Output", "true")
+            .header("Neon-Array-Mode", "true")
+            .json(&json!({"query": "SELECT 1::int AS n", "params": []}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            200,
+            "{}",
+            res.text().await.unwrap_or_default()
+        );
+    }
+
+    // Dirties session → full DISCARD ALL on recycle.
+    let set = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &cstr)
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({"query": "SET application_name = 'dirty-test'", "params": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        set.status(),
+        200,
+        "{}",
+        set.text().await.unwrap_or_default()
+    );
+
+    // Next checkout should still work (session restored after full reset).
+    let after = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &cstr)
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({
+            "query": "SELECT current_setting('application_name')",
+            "params": []
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        after.status(),
+        200,
+        "{}",
+        after.text().await.unwrap_or_default()
+    );
+    let body: serde_json::Value = after.json().await.unwrap();
+    // Gateway restores application_name=httpgres after DISCARD ALL.
+    assert_eq!(body["rows"][0][0], "httpgres");
+}
+
+#[tokio::test]
 async fn oversized_request_rejected() {
     let _ = httpgres::metrics::install_prometheus();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

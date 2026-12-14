@@ -28,6 +28,10 @@ Details: [ADR 0003](adr/0003-identity-isolated-pooling.md).
 
 `HTTPGRES_MAX_CONNECTIONS` is a **physical** cap: idle pooled connections keep their budget permits for their full lifetime, and WebSocket sessions consume the same budget after StartupMessage (auth intent) is received.
 
+## Hot-path recycling (v0.3)
+
+On checkout return the gateway always issues `ROLLBACK`. A full `DISCARD ALL` (and timeout restore) runs only when the request may have dirtied session state (`SET`, `LISTEN`, `CREATE TEMP`, …). Clean SELECT/DML checkouts keep the per-connection prepared-statement cache so warm HTTP queries avoid a Parse round-trip.
+
 ## Request behaviour
 
 - Single queries and atomic batches check out one connection, execute, then return it (after reset on error / batch rollback).
