@@ -1338,5 +1338,200 @@ async fn trusted_proxy_cidr_ignores_xff_from_untrusted_peer() {
     assert_eq!(second.status(), 429);
 }
 
+/// Cross-request session isolation matrix (Phase 4 gaps).
+///
+/// Each case dirties or stresses session state on one checkout and asserts the
+/// next request on the same identity does not observe leaked state.
+async fn neon_sql(client: &reqwest::Client, base: &str, cstr: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+    let res = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", cstr)
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = res.status().as_u16();
+    let text = res.text().await.unwrap_or_default();
+    let body: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|_| json!({"_raw": text}));
+    (status, body)
+}
+
+#[tokio::test]
+async fn session_isolation_temp_table_does_not_leak() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let cstr = conn("httpgres_a", "password_a", "db_a");
+
+    let (st, _) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({"query": "CREATE TEMP TABLE httpgres_iso_tmp(n int)", "params": []}),
+    )
+    .await;
+    assert_eq!(st, 200);
+
+    let (st, body) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({
+            "query": "SELECT to_regclass('pg_temp.httpgres_iso_tmp')::text AS t",
+            "params": []
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    // After DISCARD ALL on recycle, temp relation must be gone.
+    assert!(
+        body["rows"][0][0].is_null() || body["rows"][0][0] == json!(null) || body["rows"][0][0] == "",
+        "temp table leaked across requests: {body}"
+    );
+}
+
+#[tokio::test]
+async fn session_isolation_advisory_lock_released() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let cstr = conn("httpgres_a", "password_a", "db_a");
+
+    // Use try_* (bool) — pg_advisory_lock is void and fails Neon row encode.
+    let (st, body) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({"query": "SELECT pg_try_advisory_lock(424242) AS got", "params": []}),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["rows"][0][0], "t", "{body}");
+
+    // After recycle + DISCARD ALL, the same lock key must be free again.
+    let (st, body) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({"query": "SELECT pg_try_advisory_lock(424242) AS got", "params": []}),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["rows"][0][0], "t", "advisory lock leaked across requests: {body}");
+    let _ = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({"query": "SELECT pg_advisory_unlock_all()", "params": []}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn session_isolation_listen_does_not_survive() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let cstr = conn("httpgres_a", "password_a", "db_a");
+
+    let (st, _) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({"query": "LISTEN httpgres_iso_chan", "params": []}),
+    )
+    .await;
+    assert_eq!(st, 200);
+
+    let (st, body) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({
+            "query": "SELECT COALESCE((SELECT 1 FROM pg_listening_channels() c WHERE c = 'httpgres_iso_chan' LIMIT 1), 0)::int AS n",
+            "params": []
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["rows"][0][0], "0", "LISTEN leaked: {body}");
+}
+
+#[tokio::test]
+async fn session_isolation_guc_reset_and_failed_txn() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let cstr = conn("httpgres_a", "password_a", "db_a");
+
+    let (st, _) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({"query": "SET application_name = 'iso-guc'", "params": []}),
+    )
+    .await;
+    assert_eq!(st, 200);
+
+    // Force an error that aborts an implicit transaction path.
+    let (st, _) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({"query": "SELECT 1/0", "params": []}),
+    )
+    .await;
+    assert_ne!(st, 200);
+
+    let (st, body) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({
+            "query": "SELECT current_setting('application_name') AS n, 1::int AS ok",
+            "params": []
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["rows"][0][0], "httpgres", "GUC leaked after error: {body}");
+    assert_eq!(body["rows"][0][1], "1");
+}
+
+#[tokio::test]
+async fn session_isolation_cancel_then_reuse() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(400))
+        .build()
+        .unwrap();
+    let cstr = conn("httpgres_a", "password_a", "db_a");
+
+    // Client-side timeout should trigger cancel-on-drop / deadline path.
+    let _ = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &cstr)
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({"query": "SELECT pg_sleep(5)", "params": []}))
+        .send()
+        .await;
+
+    let client = reqwest::Client::new();
+    let (st, body) = neon_sql(
+        &client,
+        &base,
+        &cstr,
+        json!({"query": "SELECT 1::int AS n", "params": []}),
+    )
+    .await;
+    assert_eq!(st, 200, "pool unusable after cancel: {body}");
+    assert_eq!(body["rows"][0][0], "1");
+}
+
 #[allow(dead_code)]
 fn _addr(_: SocketAddr) {}
