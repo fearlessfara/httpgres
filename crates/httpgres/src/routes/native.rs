@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::Router;
-use httpgres_pool::{ExecuteError, PoolError, QueryExecutor};
+use httpgres_pool::{CancelOnDrop, ExecuteError, PoolError, QueryExecutor};
 use httpgres_protocol::{
     parse_basic_auth, parse_connection_string, BatchOptions, CredentialIdentity, IsolationLevel,
     NativeQueryRequest, NeonQuery, ParsedCredentials,
@@ -123,6 +123,10 @@ async fn handle_query_inner(
         }
     };
 
+    let deadline = state.pools.config().statement_timeout;
+    let tls = state.pools.upstream().tls.clone();
+    let mut cancel_guard = CancelOnDrop::arm(pg.cancel_token(), tls.clone());
+
     let result = if let Some(queries) = &req.queries {
         let neon_queries: Vec<NeonQuery> = queries
             .iter()
@@ -137,13 +141,16 @@ async fn handle_query_inner(
             read_only: req.read_only,
             deferrable: req.deferrable,
         };
-        QueryExecutor::execute_batch(
+        QueryExecutor::execute_batch_with_deadline(
             &mut pg,
             &neon_queries,
             &options,
             false,
             false,
             state.max_response_bytes,
+            state.max_batch_queries,
+            deadline,
+            &tls,
         )
         .await
         .map(|results| {
@@ -159,13 +166,15 @@ async fn handle_query_inner(
             })
         })
     } else if let Some(query) = &req.query {
-        QueryExecutor::execute_one(
+        QueryExecutor::execute_one_with_deadline(
             &mut pg,
             query,
             &req.pg_params(),
             false,
             false,
             state.max_response_bytes,
+            deadline,
+            &tls,
         )
         .await
         .map(|r| {
@@ -183,6 +192,7 @@ async fn handle_query_inner(
         )
             .into_response();
     };
+    cancel_guard.disarm();
 
     metrics::histogram!("httpgres_request_duration_seconds", "endpoint" => "v1_query")
         .record(started.elapsed().as_secs_f64());

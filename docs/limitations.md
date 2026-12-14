@@ -22,7 +22,7 @@ Status relative to the product acceptance criteria. Also see [milestone-1-gaps.m
 | Kysely | Plausible Neon-HTTP path; not integration-tested |
 | Auth lockout | Per-process only |
 | Large HTTP results | Full-buffer responses capped by `HTTPGRES_MAX_RESPONSE_BYTES` |
-| PG cancel on HTTP | Client abort only; full cancel protocol is WS-era |
+| PG cancel on HTTP | Gateway issues CancelRequest on deadline / handler drop; WS cancel remains native CancelRequest |
 
 ## Unsupported / not delivered
 
@@ -30,7 +30,7 @@ Status relative to the product acceptance criteria. Also see [milestone-1-gaps.m
 |------|-------|
 | Prisma | Not wired or verified |
 | Neon `subtls` | Out of scope |
-| Upstream Postgres TLS (`sslmode`) | Private-net assumption |
+| Upstream Postgres TLS | Supported via `HTTPGRES_UPSTREAM_SSLMODE`; default remains `disable` for local Compose |
 | mTLS / gateway bearer tokens | Not implemented |
 | Multi-backend allowlist routing | Single upstream host/port |
 | Published packages / images | Workflows prepared; **no external publish** until authorised |

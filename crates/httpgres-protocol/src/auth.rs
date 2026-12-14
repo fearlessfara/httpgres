@@ -30,12 +30,23 @@ impl std::fmt::Debug for CredentialIdentity {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ParsedCredentials {
     pub username: String,
     pub password: String,
     pub database: String,
     pub identity: CredentialIdentity,
+}
+
+impl std::fmt::Debug for ParsedCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParsedCredentials")
+            .field("username", &self.username)
+            .field("password", &"***")
+            .field("database", &self.database)
+            .field("identity", &self.identity)
+            .finish()
+    }
 }
 
 #[derive(Debug, Error)]
@@ -148,5 +159,14 @@ mod tests {
         let (u, p) = parse_basic_auth("Basic YWxpY2U6c2VjcmV0").unwrap();
         assert_eq!(u, "alice");
         assert_eq!(p, "secret");
+    }
+
+    #[test]
+    fn credentials_debug_redacts_password() {
+        let c = parse_connection_string("postgresql://alice:s3cret@db.example/app").unwrap();
+        let dbg = format!("{c:?}");
+        assert!(dbg.contains("alice"));
+        assert!(dbg.contains("***"));
+        assert!(!dbg.contains("s3cret"));
     }
 }

@@ -31,6 +31,7 @@ pub struct Cli {
 }
 
 #[derive(Debug, Clone, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     /// Run the HTTPgres gateway (default when no subcommand is given).
     Serve(ServeArgs),
@@ -85,6 +86,23 @@ pub struct ServeArgs {
         default_value_t = 15
     )]
     pub idle_cleanup_interval_secs: u64,
+
+    /// Re-check identity credentials at most this often (seconds). Detects
+    /// password revocation without auth-storming every acquire.
+    #[arg(long, env = "HTTPGRES_REVALIDATE_INTERVAL_SECS", default_value_t = 300)]
+    pub revalidate_interval_secs: u64,
+
+    /// Max queries in one HTTP batch.
+    #[arg(long, env = "HTTPGRES_MAX_BATCH_QUERIES", default_value_t = 100)]
+    pub max_batch_queries: usize,
+
+    /// Upstream PostgreSQL TLS mode: `disable`, `require`, `verify-ca`, `verify-full`.
+    #[arg(long, env = "HTTPGRES_UPSTREAM_SSLMODE", default_value = "disable")]
+    pub upstream_sslmode: String,
+
+    /// PEM bundle of trusted CAs for upstream TLS (`verify-ca` / `verify-full`).
+    #[arg(long, env = "HTTPGRES_UPSTREAM_SSLROOTCERT")]
+    pub upstream_sslrootcert: Option<PathBuf>,
 
     /// Request body limit (default 1 MiB).
     #[arg(long, env = "HTTPGRES_MAX_REQUEST_BYTES", default_value_t = 1024 * 1024)]
@@ -270,6 +288,10 @@ mod tests {
             idle_timeout_secs: 30,
             max_lifetime_secs: 900,
             idle_cleanup_interval_secs: 15,
+            revalidate_interval_secs: 300,
+            max_batch_queries: 100,
+            upstream_sslmode: "disable".into(),
+            upstream_sslrootcert: None,
             max_request_bytes: 1024 * 1024,
             max_response_bytes: 4 * 1024 * 1024,
             max_ws_sessions: 128,

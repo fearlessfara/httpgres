@@ -26,7 +26,7 @@ postgresql://USER:PASSWORD@ANY_HOST:ANY_PORT/DATABASE
 | Password | Yes (authenticated against Postgres; pool key includes identity digest) |
 | Database | Yes |
 | Host / port | Ignored for routing |
-| Query params (`sslmode`, etc.) | Not used for upstream TLS in this milestone |
+| Query params (`sslmode`, etc.) | Ignored for routing; gateway upstream TLS is `HTTPGRES_UPSTREAM_SSLMODE` |
 
 Drivers also need the **gateway endpoint** separately, for example:
 

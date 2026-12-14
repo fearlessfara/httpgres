@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use httpgres_protocol::{
     BatchOptions, IsolationLevel, NeonErrorBody, NeonQuery, NeonQueryResult, PgTextParam,
 };
@@ -7,7 +9,8 @@ use tracing::debug;
 
 use crate::manager::{PoolError, PooledClient};
 use crate::params::AnyTextParam;
-use crate::row::result_from_rows;
+use crate::row::result_from_rows_bounded;
+use crate::tls::{cancel_with_tls, UpstreamTls};
 
 #[derive(Debug, Error)]
 pub enum ExecuteError {
@@ -21,6 +24,10 @@ pub enum ExecuteError {
     Cancelled,
     #[error("response too large")]
     ResponseTooLarge,
+    #[error("batch too large")]
+    BatchTooLarge,
+    #[error("query deadline exceeded")]
+    DeadlineExceeded,
 }
 
 impl ExecuteError {
@@ -109,11 +116,11 @@ impl ExecuteError {
                     ..Default::default()
                 },
             ),
-            ExecuteError::Cancelled => (
+            ExecuteError::Cancelled | ExecuteError::DeadlineExceeded => (
                 400,
                 NeonErrorBody {
                     message: "Query cancelled, connection was terminated".into(),
-                    code: Some("08P01".into()),
+                    code: Some("57014".into()),
                     ..Default::default()
                 },
             ),
@@ -121,6 +128,14 @@ impl ExecuteError {
                 400,
                 NeonErrorBody {
                     message: "response too large".into(),
+                    code: Some("54000".into()),
+                    ..Default::default()
+                },
+            ),
+            ExecuteError::BatchTooLarge => (
+                400,
+                NeonErrorBody {
+                    message: "batch too large".into(),
                     code: Some("54000".into()),
                     ..Default::default()
                 },
@@ -155,6 +170,40 @@ impl QueryExecutor {
         .await
     }
 
+    /// Run a query with an enforceable deadline. On timeout, issues a PostgreSQL
+    /// CancelRequest via `cancel_token` so the backend stops work.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_one_with_deadline(
+        client: &mut PooledClient,
+        query: &str,
+        params: &[PgTextParam],
+        array_mode: bool,
+        raw_text_output: bool,
+        max_response_bytes: usize,
+        deadline: Duration,
+        tls: &UpstreamTls,
+    ) -> Result<NeonQueryResult, ExecuteError> {
+        let token = client.cancel_token();
+        let fut = Self::execute_one(
+            client,
+            query,
+            params,
+            array_mode,
+            raw_text_output,
+            max_response_bytes,
+        );
+        match tokio::time::timeout(deadline, fut).await {
+            Ok(r) => r,
+            Err(_) => {
+                let _ = cancel_with_tls(&token, tls).await;
+                metrics::counter!("httpgres_query_cancellations_total", "reason" => "deadline")
+                    .increment(1);
+                Err(ExecuteError::DeadlineExceeded)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub async fn execute_batch(
         client: &mut PooledClient,
         queries: &[NeonQuery],
@@ -162,7 +211,11 @@ impl QueryExecutor {
         default_array_mode: bool,
         raw_text_output: bool,
         max_response_bytes: usize,
+        max_batch_queries: usize,
     ) -> Result<Vec<NeonQueryResult>, ExecuteError> {
+        if queries.len() > max_batch_queries {
+            return Err(ExecuteError::BatchTooLarge);
+        }
         let c = client.client();
         let mut builder = c.build_transaction();
         if let Some(level) = options.isolation_level {
@@ -177,20 +230,39 @@ impl QueryExecutor {
 
         let tx = builder.start().await?;
         let mut results = Vec::with_capacity(queries.len());
+        let mut total_bytes = 0usize;
         for q in queries {
             let array_mode = q.array_mode.unwrap_or(default_array_mode);
             let params = q.pg_params();
+            // Remaining budget for this statement within the aggregate cap.
+            let remaining = max_response_bytes.saturating_sub(total_bytes);
+            if remaining == 0 {
+                if let Err(rb) = tx.rollback().await {
+                    debug!(error = %rb, "rollback after batch size limit");
+                }
+                return Err(ExecuteError::ResponseTooLarge);
+            }
             match run_query_on(
                 &tx,
                 &q.query,
                 &params,
                 array_mode,
                 raw_text_output,
-                max_response_bytes,
+                remaining,
             )
             .await
             {
-                Ok(r) => results.push(r),
+                Ok(r) => {
+                    let approx = serde_json::to_vec(&r).map(|b| b.len()).unwrap_or(0);
+                    total_bytes = total_bytes.saturating_add(approx);
+                    if total_bytes > max_response_bytes {
+                        if let Err(rb) = tx.rollback().await {
+                            debug!(error = %rb, "rollback after batch size limit");
+                        }
+                        return Err(ExecuteError::ResponseTooLarge);
+                    }
+                    results.push(r);
+                }
                 Err(e) => {
                     if let Err(rb) = tx.rollback().await {
                         debug!(error = %rb, "rollback after batch failure");
@@ -201,6 +273,85 @@ impl QueryExecutor {
         }
         tx.commit().await?;
         Ok(results)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_batch_with_deadline(
+        client: &mut PooledClient,
+        queries: &[NeonQuery],
+        options: &BatchOptions,
+        default_array_mode: bool,
+        raw_text_output: bool,
+        max_response_bytes: usize,
+        max_batch_queries: usize,
+        deadline: Duration,
+        tls: &UpstreamTls,
+    ) -> Result<Vec<NeonQueryResult>, ExecuteError> {
+        let token = client.cancel_token();
+        let fut = Self::execute_batch(
+            client,
+            queries,
+            options,
+            default_array_mode,
+            raw_text_output,
+            max_response_bytes,
+            max_batch_queries,
+        );
+        match tokio::time::timeout(deadline, fut).await {
+            Ok(r) => r,
+            Err(_) => {
+                let _ = cancel_with_tls(&token, tls).await;
+                metrics::counter!("httpgres_query_cancellations_total", "reason" => "deadline")
+                    .increment(1);
+                Err(ExecuteError::DeadlineExceeded)
+            }
+        }
+    }
+
+    /// Cancel an in-flight query (client disconnect / abort).
+    pub async fn cancel_in_flight(
+        token: &tokio_postgres::CancelToken,
+        tls: &UpstreamTls,
+    ) -> Result<(), tokio_postgres::Error> {
+        cancel_with_tls(token, tls).await?;
+        metrics::counter!("httpgres_query_cancellations_total", "reason" => "client").increment(1);
+        Ok(())
+    }
+}
+
+/// Issues a PostgreSQL CancelRequest if dropped while still armed.
+///
+/// Arm around an in-flight query so client disconnect / task abort actually
+/// cancels upstream work instead of leaving a backend query running.
+pub struct CancelOnDrop {
+    token: Option<tokio_postgres::CancelToken>,
+    tls: UpstreamTls,
+}
+
+impl CancelOnDrop {
+    pub fn arm(token: tokio_postgres::CancelToken, tls: UpstreamTls) -> Self {
+        Self {
+            token: Some(token),
+            tls,
+        }
+    }
+
+    pub fn disarm(&mut self) {
+        self.token.take();
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(token) = self.token.take() {
+            let tls = self.tls.clone();
+            tokio::spawn(async move {
+                if cancel_with_tls(&token, &tls).await.is_ok() {
+                    metrics::counter!("httpgres_query_cancellations_total", "reason" => "drop")
+                        .increment(1);
+                }
+            });
+        }
     }
 }
 
@@ -255,20 +406,18 @@ async fn run_query_on<C: GenericQuery>(
         (rows, tag)
     };
 
-    let result = result_from_rows(
+    result_from_rows_bounded(
         stmt.columns(),
         &rows,
         &command_tag,
         array_mode,
         raw_text_output,
+        max_response_bytes,
     )
-    .map_err(ExecuteError::Encode)?;
-
-    let approx = serde_json::to_vec(&result).map(|b| b.len()).unwrap_or(0);
-    if approx > max_response_bytes {
-        return Err(ExecuteError::ResponseTooLarge);
-    }
-    Ok(result)
+    .map_err(|e| match e.as_str() {
+        "response too large" => ExecuteError::ResponseTooLarge,
+        other => ExecuteError::Encode(other.to_string()),
+    })
 }
 
 fn command_tag_for(query: &str, n: u64) -> String {

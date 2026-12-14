@@ -4,11 +4,15 @@
 //! receives a connection authenticated under a different password for the same
 //! username.
 
+mod budget;
 mod execute;
 mod manager;
 mod params;
 mod row;
+mod tls;
 
-pub use execute::{ExecuteError, QueryExecutor, QueryOutcome};
+pub use budget::{BudgetPermit, ConnectionBudget};
+pub use execute::{CancelOnDrop, ExecuteError, QueryExecutor, QueryOutcome};
 pub use manager::{PoolConfig, PoolError, PoolManager, PooledClient, UpstreamConfig};
-pub use row::{encode_row_value, result_from_rows};
+pub use row::{encode_row_value, result_from_rows, result_from_rows_bounded};
+pub use tls::{cancel_with_tls, TlsConfigError, UpstreamSslMode, UpstreamTls};

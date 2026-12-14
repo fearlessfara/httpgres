@@ -28,7 +28,7 @@ Operational checklist for deploying HTTPgres. Deep dive: [threat-model.md](threa
 
 ## Upstream Postgres TLS
 
-HTTP mode currently uses `NoTls` to Postgres under the private-network assumption (Compose / VPC). If the gateway↔Postgres path crosses an untrusted network, terminate that risk with network controls first; upstream `sslmode` support is a planned hardening item.
+Upstream Postgres TLS is configurable via `HTTPGRES_UPSTREAM_SSLMODE` (`disable`, `require`, `verify-ca`, `verify-full`) and optional `HTTPGRES_UPSTREAM_SSLROOTCERT`. Prefer `verify-full` when the gateway↔Postgres path crosses an untrusted network.
 
 ## Reporting
 

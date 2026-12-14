@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::Router;
-use httpgres_pool::{ExecuteError, PoolError, QueryExecutor};
+use httpgres_pool::{CancelOnDrop, ExecuteError, PoolError, QueryExecutor};
 use httpgres_protocol::{
     neon_header_names, parse_connection_string, BatchOptions, NeonBatchResult, NeonHeaders,
     NeonPayload,
@@ -124,16 +124,22 @@ async fn handle_sql_inner(
         }
     };
 
+    let deadline = state.pools.config().statement_timeout;
+    let tls = state.pools.upstream().tls.clone();
+    let mut cancel_guard = CancelOnDrop::arm(client_pg.cancel_token(), tls.clone());
+
     let result = match payload {
         NeonPayload::Single(q) => {
             let array_mode = q.array_mode.unwrap_or(neon_headers.array_mode);
-            QueryExecutor::execute_one(
+            QueryExecutor::execute_one_with_deadline(
                 &mut client_pg,
                 &q.query,
                 &q.pg_params(),
                 array_mode,
                 neon_headers.raw_text_output,
                 state.max_response_bytes,
+                deadline,
+                &tls,
             )
             .await
             .map(|r| serde_json::to_value(r).unwrap_or(serde_json::Value::Null))
@@ -144,13 +150,16 @@ async fn handle_sql_inner(
                 read_only: neon_headers.read_only,
                 deferrable: neon_headers.deferrable,
             };
-            QueryExecutor::execute_batch(
+            QueryExecutor::execute_batch_with_deadline(
                 &mut client_pg,
                 &batch.queries,
                 &options,
                 neon_headers.array_mode,
                 neon_headers.raw_text_output,
                 state.max_response_bytes,
+                state.max_batch_queries,
+                deadline,
+                &tls,
             )
             .await
             .map(|results| {
@@ -158,6 +167,7 @@ async fn handle_sql_inner(
             })
         }
     };
+    cancel_guard.disarm();
 
     let elapsed = started.elapsed();
     metrics::histogram!("httpgres_request_duration_seconds", "endpoint" => "sql")
