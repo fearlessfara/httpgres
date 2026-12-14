@@ -15,7 +15,7 @@ Public cuts: `v0.4.0` (type mapping) and `v0.5.0` (security hardening).
 | GHCR `ghcr.io/<owner>/httpgres` | `.github/workflows/docker.yml` | PR/main: amd64 smoke for `runtime` + `debug` targets, **no push**. Publishing a GitHub Release pushes multi-arch with `release_version` (runtime tags + `-debug` suffix). |
 | Docker Hub | — | Documented only; enable a second `images:` entry when credentials exist. |
 
-Multi-arch platforms: `linux/amd64`, `linux/arm64`.
+Multi-arch platforms: `linux/amd64`, `linux/arm64`. Built natively (`ubuntu-latest` + `ubuntu-24.04-arm`); no QEMU.
 
 Base images: builder `rust:1-trixie`, runtime `gcr.io/distroless/cc-debian13:nonroot`, debug `gcr.io/distroless/cc-debian13:debug-nonroot` (digests pinned in `Dockerfile`).
 
@@ -25,7 +25,7 @@ OCI labels are set in the `Dockerfile` (`org.opencontainers.image.*`).
 
 `.github/workflows/release.yml` on `v*` tags (or manual dispatch):
 
-- Builds Linux amd64 + arm64 binaries, checksums
+- Builds Linux amd64 + arm64 binaries natively (`ubuntu-latest` / `ubuntu-24.04-arm`; no cross-gcc), checksums
 - Generates an SPDX SBOM (Syft)
 - Runs packaging dry-runs (`cargo package`, `npm pack`, `python -m build`)
 - Opens a **draft** GitHub Release
