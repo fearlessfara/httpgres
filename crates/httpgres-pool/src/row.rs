@@ -50,7 +50,7 @@ pub fn result_from_rows_bounded(
     .result)
 }
 
-/// Single-pass Neon JSON encode + structured result.
+/// Single-pass Neon JSON encode + structured result (from an in-memory slice).
 pub fn result_from_rows_encoded(
     columns: &[Column],
     rows: &[Row],
@@ -59,72 +59,234 @@ pub fn result_from_rows_encoded(
     raw_text_output: bool,
     max_response_bytes: usize,
 ) -> Result<EncodedQuery, String> {
-    let fields: Vec<NeonField> = columns
-        .iter()
-        .map(|c| NeonField {
-            name: c.name().to_string(),
-            data_type_id: c.type_().oid(),
-            table_id: c.table_oid().unwrap_or(0),
-            column_id: c.column_id().unwrap_or(0),
-            data_type_size: type_size(c.type_()),
-            data_type_modifier: c.type_modifier(),
-            format: "text".to_string(),
-        })
-        .collect();
-
-    let (command, row_count) = parse_command_tag(command_tag);
-
-    // Build the Neon document into one buffer. Row Values are retained for
-    // callers that need structured access (native envelope / tests).
-    let mut buf = Vec::with_capacity(256 + rows.len().saturating_mul(32));
-    buf.extend_from_slice(br#"{"fields":"#);
-    serde_json::to_writer(&mut buf, &fields).map_err(|e| e.to_string())?;
-    if buf.len() > max_response_bytes {
-        return Err("response too large".into());
+    let mut enc = NeonRowEncoder::begin(columns, array_mode, raw_text_output, max_response_bytes)?;
+    for row in rows {
+        enc.push_row(row)?;
     }
-    buf.extend_from_slice(br#","rows":["#);
+    // Prefer the provided command tag (includes verb); fall back to counted tag.
+    let (command, row_count) = parse_command_tag(command_tag);
+    enc.finish_with_command(command, row_count)
+}
 
-    let mut out_rows = Vec::with_capacity(rows.len());
-    for (i, row) in rows.iter().enumerate() {
-        if i > 0 {
-            buf.push(b',');
+#[derive(Debug)]
+pub enum StreamEncodeError {
+    TooLarge,
+    Db(tokio_postgres::Error),
+    Encode(String),
+}
+
+impl From<String> for StreamEncodeError {
+    fn from(value: String) -> Self {
+        if value == "response too large" {
+            Self::TooLarge
+        } else {
+            Self::Encode(value)
         }
-        let encoded = encode_row(row, columns, array_mode, raw_text_output)?;
-        serde_json::to_writer(&mut buf, &encoded).map_err(|e| e.to_string())?;
+    }
+}
+
+/// Encode Neon JSON incrementally from a PostgreSQL row stream (no `Vec<Row>`).
+pub async fn encode_from_row_stream<S>(
+    columns: &[Column],
+    stream: S,
+    query: &str,
+    array_mode: bool,
+    raw_text_output: bool,
+    max_response_bytes: usize,
+) -> Result<EncodedQuery, StreamEncodeError>
+where
+    S: futures_util::Stream<Item = Result<Row, tokio_postgres::Error>>,
+{
+    use futures_util::StreamExt;
+    use std::pin::pin;
+
+    let mut stream = pin!(stream);
+    let mut enc = NeonRowEncoder::begin(columns, array_mode, raw_text_output, max_response_bytes)?;
+    while let Some(item) = stream.as_mut().next().await {
+        let row = item.map_err(StreamEncodeError::Db)?;
+        if let Err(e) = enc.push_row(&row) {
+            // Drain remaining rows so the connection stays usable for pooling.
+            while let Some(next) = stream.as_mut().next().await {
+                let _ = next;
+            }
+            return Err(e.into());
+        }
+    }
+    let n = enc.row_count();
+    let tag = command_tag_for_stream(query, n);
+    let (command, row_count) = parse_command_tag(&tag);
+    enc.finish_with_command(command, row_count)
+        .map_err(StreamEncodeError::from)
+}
+
+fn command_tag_for_stream(query: &str, n: u64) -> String {
+    let trimmed = query.trim_start().trim_start_matches('(');
+    let first = trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or("SELECT")
+        .trim_matches(|c: char| c == '(' || c == ';')
+        .to_ascii_uppercase();
+    match first.as_str() {
+        "SELECT" | "WITH" | "SHOW" | "EXPLAIN" | "VALUES" | "TABLE" => format!("SELECT {n}"),
+        "INSERT" => format!("INSERT 0 {n}"),
+        "UPDATE" => format!("UPDATE {n}"),
+        "DELETE" => format!("DELETE {n}"),
+        "MERGE" => format!("MERGE {n}"),
+        "MOVE" => format!("MOVE {n}"),
+        "FETCH" => format!("FETCH {n}"),
+        "COPY" => format!("COPY {n}"),
+        other => other.to_string(),
+    }
+}
+
+struct NeonRowEncoder {
+    fields: Vec<NeonField>,
+    columns_len: usize,
+    // Column metadata needed per row (borrowed names/types via indices on each Row).
+    col_names: Vec<String>,
+    col_types: Vec<Type>,
+    array_mode: bool,
+    raw_text_output: bool,
+    max_response_bytes: usize,
+    buf: Vec<u8>,
+    out_rows: Vec<Value>,
+    rows_seen: u64,
+}
+
+impl NeonRowEncoder {
+    fn begin(
+        columns: &[Column],
+        array_mode: bool,
+        raw_text_output: bool,
+        max_response_bytes: usize,
+    ) -> Result<Self, String> {
+        let fields: Vec<NeonField> = columns
+            .iter()
+            .map(|c| NeonField {
+                name: c.name().to_string(),
+                data_type_id: c.type_().oid(),
+                table_id: c.table_oid().unwrap_or(0),
+                column_id: c.column_id().unwrap_or(0),
+                data_type_size: type_size(c.type_()),
+                data_type_modifier: c.type_modifier(),
+                format: "text".to_string(),
+            })
+            .collect();
+        let col_names: Vec<String> = columns.iter().map(|c| c.name().to_string()).collect();
+        let col_types: Vec<Type> = columns.iter().map(|c| c.type_().clone()).collect();
+
+        let mut buf = Vec::with_capacity(256);
+        buf.extend_from_slice(br#"{"fields":"#);
+        serde_json::to_writer(&mut buf, &fields).map_err(|e| e.to_string())?;
         if buf.len() > max_response_bytes {
             return Err("response too large".into());
         }
-        out_rows.push(encoded);
-    }
+        buf.extend_from_slice(br#","rows":["#);
 
-    buf.extend_from_slice(br#"],"command":"#);
-    serde_json::to_writer(&mut buf, &command).map_err(|e| e.to_string())?;
-    buf.extend_from_slice(br#","rowCount":"#);
-    match row_count {
-        Some(n) => {
-            use std::io::Write;
-            write!(&mut buf, "{n}").map_err(|e| e.to_string())?;
-        }
-        None => buf.extend_from_slice(b"null"),
-    }
-    buf.extend_from_slice(br#","rowAsArray":"#);
-    buf.extend_from_slice(if array_mode { b"true" } else { b"false" });
-    buf.push(b'}');
-
-    if buf.len() > max_response_bytes {
-        return Err("response too large".into());
-    }
-
-    Ok(EncodedQuery {
-        result: NeonQueryResult {
+        Ok(Self {
             fields,
-            rows: out_rows,
-            command,
-            row_count,
-            row_as_array: array_mode,
-        },
-        neon_json: buf,
-    })
+            columns_len: columns.len(),
+            col_names,
+            col_types,
+            array_mode,
+            raw_text_output,
+            max_response_bytes,
+            buf,
+            out_rows: Vec::new(),
+            rows_seen: 0,
+        })
+    }
+
+    fn row_count(&self) -> u64 {
+        self.rows_seen
+    }
+
+    fn push_row(&mut self, row: &Row) -> Result<(), String> {
+        if self.rows_seen > 0 {
+            self.buf.push(b',');
+        }
+        let encoded = encode_row_with_meta(
+            row,
+            self.columns_len,
+            &self.col_names,
+            &self.col_types,
+            self.array_mode,
+            self.raw_text_output,
+        )?;
+        serde_json::to_writer(&mut self.buf, &encoded).map_err(|e| e.to_string())?;
+        if self.buf.len() > self.max_response_bytes {
+            return Err("response too large".into());
+        }
+        self.out_rows.push(encoded);
+        self.rows_seen = self.rows_seen.saturating_add(1);
+        Ok(())
+    }
+
+    fn finish_with_command(
+        mut self,
+        command: String,
+        row_count: Option<i64>,
+    ) -> Result<EncodedQuery, String> {
+        use std::io::Write;
+        self.buf.extend_from_slice(br#"],"command":"#);
+        serde_json::to_writer(&mut self.buf, &command).map_err(|e| e.to_string())?;
+        self.buf.extend_from_slice(br#","rowCount":"#);
+        match row_count {
+            Some(n) => write!(&mut self.buf, "{n}").map_err(|e| e.to_string())?,
+            None => self.buf.extend_from_slice(b"null"),
+        }
+        self.buf.extend_from_slice(br#","rowAsArray":"#);
+        self.buf
+            .extend_from_slice(if self.array_mode { b"true" } else { b"false" });
+        self.buf.push(b'}');
+        if self.buf.len() > self.max_response_bytes {
+            return Err("response too large".into());
+        }
+        Ok(EncodedQuery {
+            result: NeonQueryResult {
+                fields: self.fields,
+                rows: self.out_rows,
+                command,
+                row_count,
+                row_as_array: self.array_mode,
+            },
+            neon_json: self.buf,
+        })
+    }
+}
+
+fn encode_row_with_meta(
+    row: &Row,
+    columns_len: usize,
+    col_names: &[String],
+    col_types: &[Type],
+    array_mode: bool,
+    raw_text_output: bool,
+) -> Result<Value, String> {
+    debug_assert_eq!(columns_len, col_names.len());
+    debug_assert_eq!(columns_len, col_types.len());
+    if array_mode {
+        let mut arr = Vec::with_capacity(columns_len);
+        for (i, ty) in col_types.iter().enumerate().take(columns_len) {
+            arr.push(encode_row_value(row, i, ty, raw_text_output)?);
+        }
+        Ok(Value::Array(arr))
+    } else {
+        let mut map = serde_json::Map::new();
+        for (i, (name, ty)) in col_names
+            .iter()
+            .zip(col_types.iter())
+            .enumerate()
+            .take(columns_len)
+        {
+            map.insert(
+                name.clone(),
+                encode_row_value(row, i, ty, raw_text_output)?,
+            );
+        }
+        Ok(Value::Object(map))
+    }
 }
 
 /// Encode a native `/v1/query` envelope from an existing result without cloning
@@ -469,30 +631,6 @@ where
                 .collect(),
         ),
     })
-}
-
-fn encode_row(
-    row: &Row,
-    columns: &[Column],
-    array_mode: bool,
-    raw_text_output: bool,
-) -> Result<Value, String> {
-    if array_mode {
-        let mut arr = Vec::with_capacity(columns.len());
-        for (i, col) in columns.iter().enumerate() {
-            arr.push(encode_row_value(row, i, col.type_(), raw_text_output)?);
-        }
-        Ok(Value::Array(arr))
-    } else {
-        let mut map = serde_json::Map::new();
-        for (i, col) in columns.iter().enumerate() {
-            map.insert(
-                col.name().to_string(),
-                encode_row_value(row, i, col.type_(), raw_text_output)?,
-            );
-        }
-        Ok(Value::Object(map))
-    }
 }
 
 fn bytea_to_pg_text(b: &[u8]) -> String {

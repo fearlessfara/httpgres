@@ -4,12 +4,12 @@ use httpgres_protocol::{
     BatchOptions, IsolationLevel, NeonErrorBody, NeonQuery, NeonQueryResult, PgTextParam,
 };
 use thiserror::Error;
-use tokio_postgres::{types::ToSql, Client, Row, Statement};
+use tokio_postgres::{types::ToSql, Client, Statement};
 use tracing::debug;
 
 use crate::manager::{PoolError, PooledClient};
 use crate::params::AnyTextParam;
-use crate::row::result_from_rows_encoded;
+use crate::row::{encode_from_row_stream, result_from_rows_encoded};
 use crate::session::sql_may_dirty_session;
 use crate::tls::{cancel_with_tls, UpstreamTls};
 
@@ -435,27 +435,38 @@ async fn run_prepared_on<C: GenericQuery>(
     let param_refs: Vec<&(dyn ToSql + Sync)> =
         owned.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
 
-    let (rows, command_tag) = if stmt.columns().is_empty() {
+    if stmt.columns().is_empty() {
         let n = client.execute_stmt(stmt, &param_refs).await?;
         let tag = command_tag_for(query, n);
-        (Vec::new(), tag)
-    } else {
-        let rows = client.query_stmt(stmt, &param_refs).await?;
-        let tag = command_tag_for(query, rows.len() as u64);
-        (rows, tag)
-    };
+        return result_from_rows_encoded(
+            stmt.columns(),
+            &[],
+            &tag,
+            array_mode,
+            raw_text_output,
+            max_response_bytes,
+        )
+        .map_err(|e| match e.as_str() {
+            "response too large" => ExecuteError::ResponseTooLarge,
+            other => ExecuteError::Encode(other.to_string()),
+        });
+    }
 
-    result_from_rows_encoded(
+    // Stream rows as they arrive — no intermediate `Vec<Row>`.
+    let stream = client.query_raw_stmt(stmt, &param_refs).await?;
+    encode_from_row_stream(
         stmt.columns(),
-        &rows,
-        &command_tag,
+        stream,
+        query,
         array_mode,
         raw_text_output,
         max_response_bytes,
     )
-    .map_err(|e| match e.as_str() {
-        "response too large" => ExecuteError::ResponseTooLarge,
-        other => ExecuteError::Encode(other.to_string()),
+    .await
+    .map_err(|e| match e {
+        crate::row::StreamEncodeError::TooLarge => ExecuteError::ResponseTooLarge,
+        crate::row::StreamEncodeError::Db(err) => ExecuteError::Postgres(err),
+        crate::row::StreamEncodeError::Encode(msg) => ExecuteError::Encode(msg),
     })
 }
 
@@ -485,11 +496,11 @@ fn command_tag_for(query: &str, n: u64) -> String {
 
 /// Minimal trait so we can run against Client or Transaction.
 trait GenericQuery {
-    async fn query_stmt(
+    async fn query_raw_stmt(
         &self,
         stmt: &Statement,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<Row>, tokio_postgres::Error>;
+    ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error>;
     async fn execute_stmt(
         &self,
         stmt: &Statement,
@@ -498,12 +509,12 @@ trait GenericQuery {
 }
 
 impl GenericQuery for Client {
-    async fn query_stmt(
+    async fn query_raw_stmt(
         &self,
         stmt: &Statement,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<Row>, tokio_postgres::Error> {
-        self.query(stmt, params).await
+    ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error> {
+        self.query_raw(stmt, params.iter().copied()).await
     }
     async fn execute_stmt(
         &self,
@@ -515,12 +526,12 @@ impl GenericQuery for Client {
 }
 
 impl GenericQuery for tokio_postgres::Transaction<'_> {
-    async fn query_stmt(
+    async fn query_raw_stmt(
         &self,
         stmt: &Statement,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<Row>, tokio_postgres::Error> {
-        self.query(stmt, params).await
+    ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error> {
+        self.query_raw(stmt, params.iter().copied()).await
     }
     async fn execute_stmt(
         &self,

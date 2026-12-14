@@ -10,7 +10,8 @@ Phase 0 baseline (frozen): [`performance-baseline.md`](performance-baseline.md) 
 |------:|--------|-------|
 | 0 | recorded | `quick-baseline` release lab; see baseline docs |
 | 1 | landed | Single-pass Neon JSON + native envelope without row clone; core re-bench below |
-| 2–10 | pending | |
+| 2 | landed | `query_raw` row stream → incremental encode; drain on size limit; Db errors preserved |
+| 3–10 | pending | |
 
 ## Phase 1 vs Phase 0 (core suite, measured)
 
@@ -28,3 +29,16 @@ Lab same class as baseline (release gateway, Postgres 16.16 loopback). Suite `co
 Interpretation: small-query Neon latency is within noise. Native `/v1/query` on `rows_100` improved (~−17% p50, ~+17% QPS) by dropping row-clone + second JSON encode. Batch Neon QPS up ~14%.
 
 Machine-readable Phase 1 core run: kept under the agent run dir; full baseline JSON remains the Phase 0 snapshot above.
+
+## Phase 2 vs Phase 0 (core, c=1, measured)
+
+| Workload | Transport | Phase 0 p50 µs | Phase 2 p50 µs | Phase 0 QPS | Phase 2 QPS |
+|----------|-----------|---------------:|---------------:|------------:|------------:|
+| select_1 | httpgres_http1_neon | 88 | 86 | 6940 | 6447 |
+| select_1 | httpgres_native_v1 | 86 | 79 | 10712 | 11010 |
+| rows_100 | httpgres_http1_neon | 130 | 128 | 6668 | 7124 |
+| rows_100 | httpgres_native_v1 | 165 | 121 | 5777 | 7746 |
+| batch_10 | httpgres_http1_neon | 371 | 344 | 2336 | 2635 |
+| batch_10 | httpgres_native_v1 | 401 | 338 | 2282 | 2729 |
+
+Native `rows_100` ~−27% p50 / ~+34% QPS vs Phase 0 after Phases 1–2.

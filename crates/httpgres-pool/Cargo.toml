@@ -16,6 +16,7 @@ categories = ["database"]
 blake3 = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true }
+futures-util = { workspace = true }
 httpgres-protocol = { workspace = true }
 metrics = { workspace = true }
 postgres-protocol = "0.6"

@@ -18,8 +18,8 @@ pub use execute::{
 };
 pub use manager::{PoolConfig, PoolError, PoolManager, PooledClient, UpstreamConfig};
 pub use row::{
-    encode_native_json, encode_row_value, result_from_rows, result_from_rows_bounded,
-    result_from_rows_encoded, EncodedQuery,
+    encode_from_row_stream, encode_native_json, encode_row_value, result_from_rows,
+    result_from_rows_bounded, result_from_rows_encoded, EncodedQuery, StreamEncodeError,
 };
 pub use session::sql_may_dirty_session;
 pub use tls::{cancel_with_tls, TlsConfigError, UpstreamSslMode, UpstreamTls};

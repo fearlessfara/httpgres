@@ -1059,6 +1059,7 @@ dependencies = [
  "blake3",
  "bytes",
  "chrono",
+ "futures-util",
  "httpgres-protocol",
  "metrics",
  "postgres-protocol",
