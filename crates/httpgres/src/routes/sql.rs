@@ -387,12 +387,20 @@ fn locked_response(retry_after_secs: u64) -> axum::response::Response {
 fn neon_err_response(err: ExecuteError) -> axum::response::Response {
     let (status, body) = err.to_neon_error();
     metrics::counter!("httpgres_errors_total").increment(1);
-    (
+    let mut response = (
         StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
         [("content-type", "application/json")],
         serde_json::to_vec(&body).unwrap_or_default(),
     )
-        .into_response()
+        .into_response();
+    if matches!(err, ExecuteError::Pool(PoolError::AcquireOverloaded)) {
+        if let Ok(value) = axum::http::HeaderValue::from_str("1") {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, value);
+        }
+    }
+    response
 }
 
 fn json_error(status: StatusCode, message: &str, code: Option<&str>) -> axum::response::Response {

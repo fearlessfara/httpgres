@@ -10,9 +10,10 @@ use tracing::debug;
 use crate::manager::{PoolError, PooledClient};
 use crate::params::AnyTextParam;
 use crate::row::{
-    command_tag_for_query, encode_from_row_stream, result_from_rows_encoded, ResponseFormat,
+    command_tag_for_verb, encode_from_row_stream_with_plan, result_from_rows_encoded,
+    ResponseFormat, RowEncodePlan,
 };
-use crate::session::sql_may_dirty_session;
+use crate::stmt_cache::CachedStmt;
 use crate::tls::{cancel_with_tls, UpstreamTls};
 
 #[derive(Debug, Error)]
@@ -50,6 +51,14 @@ impl ExecuteError {
                 NeonErrorBody {
                     message: "connection acquire timed out".into(),
                     code: Some("57014".into()),
+                    ..Default::default()
+                },
+            ),
+            ExecuteError::Pool(PoolError::AcquireOverloaded) => (
+                503,
+                NeonErrorBody {
+                    message: "connection pool overloaded; try again later".into(),
+                    code: Some("53300".into()),
                     ..Default::default()
                 },
             ),
@@ -239,19 +248,16 @@ impl QueryExecutor {
         if queries.len() > max_batch_queries {
             return Err(ExecuteError::BatchTooLarge);
         }
-        // Dirty classification is resolved with prepare_cached_many (cached).
-        // Mark dirty for any query that may leave session state before execute.
-        for q in queries {
-            if sql_may_dirty_session(&q.query) {
-                client.mark_dirty();
-            }
-        }
-
         // Prepare outside the transaction so the per-connection cache applies;
         // Statements prepared on Client are valid inside a subsequent Transaction.
         // Dedupe identical SQL, resolve cache hits, then bounded-pipeline distinct
-        // misses. Execution below stays ordered inside the batch transaction.
+        // misses. Dirty classification comes from the cache (no re-scan).
         let prepared = prepare_batch_statements(client, queries).await?;
+        for cached in &prepared {
+            if cached.may_dirty {
+                client.mark_dirty();
+            }
+        }
         client.mark_needs_rollback();
 
         let mut builder = client.client().build_transaction();
@@ -272,7 +278,7 @@ impl QueryExecutor {
         // batches never commit work that cannot be returned.
         let mut json = Vec::with_capacity(64);
         json.extend_from_slice(br#"{"results":["#);
-        for (qi, (q, stmt)) in queries.iter().zip(prepared.iter()).enumerate() {
+        for (qi, (q, cached)) in queries.iter().zip(prepared.iter()).enumerate() {
             let array_mode = match format {
                 ResponseFormat::Native => false,
                 ResponseFormat::Neon => q.array_mode.unwrap_or(default_array_mode),
@@ -289,8 +295,8 @@ impl QueryExecutor {
             }
             match run_prepared_on(
                 &tx,
-                stmt,
-                &q.query,
+                &cached.stmt,
+                cached.plan.as_ref(),
                 &params,
                 array_mode,
                 raw_text_output,
@@ -433,11 +439,11 @@ fn map_isolation(level: IsolationLevel) -> tokio_postgres::IsolationLevel {
 }
 
 /// Prepare each distinct SQL once (hits + bounded pipelined misses); share
-/// `Statement` handles across duplicates. Preserves query order in the Vec.
+/// cached statements across duplicates. Preserves query order in the Vec.
 async fn prepare_batch_statements(
     client: &mut PooledClient,
     queries: &[NeonQuery],
-) -> Result<Vec<Statement>, ExecuteError> {
+) -> Result<Vec<CachedStmt>, ExecuteError> {
     let sqls: Vec<&str> = queries.iter().map(|q| q.query.as_str()).collect();
     client
         .prepare_cached_many(&sqls)
@@ -456,14 +462,14 @@ async fn run_query_cached(
     retain_rows: bool,
     format: ResponseFormat,
 ) -> Result<crate::row::EncodedQuery, ExecuteError> {
-    let (stmt, may_dirty) = client.prepare_cached(query).await?;
-    if may_dirty {
+    let cached = client.prepare_cached(query).await?;
+    if cached.may_dirty {
         client.mark_dirty();
     }
     run_prepared_on(
         client.client(),
-        &stmt,
-        query,
+        &cached.stmt,
+        cached.plan.as_ref(),
         params,
         array_mode,
         raw_text_output,
@@ -478,7 +484,7 @@ async fn run_query_cached(
 async fn run_prepared_on<C: GenericQuery>(
     client: &C,
     stmt: &Statement,
-    query: &str,
+    plan: &RowEncodePlan,
     params: &[PgTextParam],
     array_mode: bool,
     raw_text_output: bool,
@@ -494,7 +500,7 @@ async fn run_prepared_on<C: GenericQuery>(
 
     if stmt.columns().is_empty() {
         let n = client.execute_stmt(stmt, &param_refs).await?;
-        let tag = command_tag_for_query(query, n);
+        let tag = command_tag_for_verb(plan.command_verb.as_ref(), n);
         return result_from_rows_encoded(
             stmt.columns(),
             &[],
@@ -514,10 +520,9 @@ async fn run_prepared_on<C: GenericQuery>(
     // Stream rows as they arrive — no intermediate `Vec<Row>`.
     let stream = client.query_raw_stmt(stmt, &param_refs).await?;
     let stream_started = std::time::Instant::now();
-    let encoded = encode_from_row_stream(
-        stmt.columns(),
+    let encoded = encode_from_row_stream_with_plan(
+        plan,
         stream,
-        query,
         array_mode,
         raw_text_output,
         max_response_bytes,

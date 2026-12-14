@@ -420,11 +420,19 @@ fn credentials_from_headers(headers: &HeaderMap) -> Result<ParsedCredentials, &'
 
 fn neon_like(err: ExecuteError) -> axum::response::Response {
     let (status, body) = err.to_neon_error();
-    (
+    let mut response = (
         StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
         axum::Json(body),
     )
-        .into_response()
+        .into_response();
+    if matches!(err, ExecuteError::Pool(PoolError::AcquireOverloaded)) {
+        if let Ok(value) = axum::http::HeaderValue::from_str("1") {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, value);
+        }
+    }
+    response
 }
 
 #[allow(dead_code)]

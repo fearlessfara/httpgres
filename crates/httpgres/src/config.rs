@@ -61,6 +61,14 @@ pub struct ServeArgs {
     #[arg(long, env = "HTTPGRES_MAX_POOLS", default_value_t = 64)]
     pub max_pools: usize,
 
+    /// Max pending acquire waiters per identity pool (`0` = unlimited).
+    #[arg(long, env = "HTTPGRES_MAX_PENDING_ACQUIRES_PER_POOL", default_value_t = 0)]
+    pub max_pending_acquires_per_pool: usize,
+
+    /// Max pending acquire waiters process-wide (`0` = unlimited).
+    #[arg(long, env = "HTTPGRES_MAX_PENDING_ACQUIRES_GLOBAL", default_value_t = 0)]
+    pub max_pending_acquires_global: usize,
+
     /// Query / idle-in-transaction timeout in milliseconds (HTTP SQL pools).
     #[arg(long, env = "HTTPGRES_STATEMENT_TIMEOUT_MS", default_value_t = 30_000)]
     pub statement_timeout_ms: u64,
@@ -365,6 +373,8 @@ mod tests {
             max_connections: 100,
             max_connections_per_pool: 8,
             max_pools: 64,
+            max_pending_acquires_per_pool: 0,
+            max_pending_acquires_global: 0,
             statement_timeout_ms: 30_000,
             acquire_timeout_ms: 5_000,
             connect_timeout_ms: 5_000,

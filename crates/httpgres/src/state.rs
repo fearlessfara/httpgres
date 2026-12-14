@@ -63,6 +63,8 @@ impl AppState {
             statement_timeout: Duration::from_millis(args.statement_timeout_ms),
             revalidate_interval: Duration::from_secs(args.revalidate_interval_secs),
             max_cached_statements: 64,
+            max_pending_acquires_per_pool: args.max_pending_acquires_per_pool,
+            max_pending_acquires_global: args.max_pending_acquires_global,
         };
         // Unified physical upstream budget for HTTP pools + WebSocket pins.
         let budget = ConnectionBudget::new(args.max_connections);

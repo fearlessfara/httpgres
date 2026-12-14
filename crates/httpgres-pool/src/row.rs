@@ -127,12 +127,39 @@ pub async fn encode_from_row_stream<S>(
 where
     S: futures_util::Stream<Item = Result<Row, tokio_postgres::Error>>,
 {
+    let plan = RowEncodePlan::from_columns(columns, query);
+    encode_from_row_stream_with_plan(
+        &plan,
+        stream,
+        array_mode,
+        raw_text_output,
+        max_response_bytes,
+        retain_rows,
+        format,
+    )
+    .await
+}
+
+/// Like [`encode_from_row_stream`] but reuses a cached [`RowEncodePlan`].
+#[allow(clippy::too_many_arguments)]
+pub async fn encode_from_row_stream_with_plan<S>(
+    plan: &RowEncodePlan,
+    stream: S,
+    array_mode: bool,
+    raw_text_output: bool,
+    max_response_bytes: usize,
+    retain_rows: bool,
+    format: ResponseFormat,
+) -> Result<EncodedQuery, StreamEncodeError>
+where
+    S: futures_util::Stream<Item = Result<Row, tokio_postgres::Error>>,
+{
     use futures_util::StreamExt;
     use std::pin::pin;
 
     let mut stream = pin!(stream);
-    let mut enc = FormatRowEncoder::begin(
-        columns,
+    let mut enc = FormatRowEncoder::begin_with_plan(
+        plan,
         array_mode,
         raw_text_output,
         max_response_bytes,
@@ -150,21 +177,19 @@ where
         }
     }
     let n = enc.row_count();
-    let tag = command_tag_for_query(query, n);
+    let tag = command_tag_for_verb(&enc.command_verb, n);
     let (command, row_count) = parse_command_tag(&tag);
     enc.finish_with_command(command, row_count)
         .map_err(StreamEncodeError::from)
 }
 
+#[allow(dead_code)] // used by tests / non-plan encode paths
 pub(crate) fn command_tag_for_query(query: &str, n: u64) -> String {
-    let trimmed = query.trim_start().trim_start_matches('(');
-    let first = trimmed
-        .split_whitespace()
-        .next()
-        .unwrap_or("SELECT")
-        .trim_matches(|c: char| c == '(' || c == ';')
-        .to_ascii_uppercase();
-    match first.as_str() {
+    command_tag_for_verb(&command_verb_from_sql(query), n)
+}
+
+pub(crate) fn command_tag_for_verb(verb: &str, n: u64) -> String {
+    match verb {
         "SELECT" | "WITH" | "SHOW" | "EXPLAIN" | "VALUES" | "TABLE" => format!("SELECT {n}"),
         "INSERT" => format!("INSERT 0 {n}"),
         "UPDATE" => format!("UPDATE {n}"),
@@ -178,15 +203,17 @@ pub(crate) fn command_tag_for_query(query: &str, n: u64) -> String {
 }
 
 /// Precomputed per-column encode plan (avoids re-matching OID/kind each row).
-#[derive(Clone)]
-struct ColumnEncoder {
-    name: String,
-    ty: Type,
-    kind: ColumnEncodeKind,
+#[derive(Clone, Debug)]
+pub struct ColumnEncoder {
+    pub name: String,
+    pub ty: Type,
+    pub kind: ColumnEncodeKind,
+    /// Precomputed `"escaped_name":` fragment for object-mode rows.
+    pub json_key: Box<[u8]>,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum ColumnEncodeKind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnEncodeKind {
     Bool,
     Int2,
     Int4,
@@ -203,6 +230,77 @@ enum ColumnEncodeKind {
     Bytea,
     /// Arrays / ranges / domains / unknowns — fall back to [`encode_row_value`].
     Other,
+}
+
+/// Immutable per-statement encode metadata (safe to cache on warm prepares).
+#[derive(Clone, Debug)]
+pub struct RowEncodePlan {
+    pub columns: Box<[ColumnEncoder]>,
+    pub fields: Box<[NeonField]>,
+    /// Pre-serialized Neon/native `fields` array JSON.
+    pub fields_json: Box<[u8]>,
+    /// First SQL keyword uppercased (`SELECT`, `INSERT`, …) for command tags.
+    pub command_verb: Box<str>,
+    /// Rough bytes per row for buffer sizing (keys + typical cell widths).
+    pub estimated_row_size: usize,
+}
+
+impl RowEncodePlan {
+    pub fn from_columns(columns: &[Column], sql: &str) -> Self {
+        let fields: Box<[NeonField]> = columns
+            .iter()
+            .map(|c| NeonField {
+                name: c.name().to_string(),
+                data_type_id: c.type_().oid(),
+                table_id: c.table_oid().unwrap_or(0),
+                column_id: c.column_id().unwrap_or(0),
+                data_type_size: type_size(c.type_()),
+                data_type_modifier: c.type_modifier(),
+                format: "text".to_string(),
+            })
+            .collect();
+        let col_encoders: Box<[ColumnEncoder]> = columns
+            .iter()
+            .map(|c| {
+                let ty = c.type_().clone();
+                let name = c.name().to_string();
+                let json_key = escape_json_object_key(&name);
+                ColumnEncoder {
+                    kind: column_encode_kind(&ty),
+                    ty,
+                    name,
+                    json_key,
+                }
+            })
+            .collect();
+        let fields_json = serde_json::to_vec(fields.as_ref()).unwrap_or_else(|_| b"[]".to_vec());
+        let estimated_row_size = estimate_row_size(&col_encoders);
+        Self {
+            columns: col_encoders,
+            fields,
+            fields_json: fields_json.into_boxed_slice(),
+            command_verb: command_verb_from_sql(sql).into_boxed_str(),
+            estimated_row_size,
+        }
+    }
+
+    pub fn approx_bytes(&self) -> usize {
+        let cols: usize = self
+            .columns
+            .iter()
+            .map(|c| c.name.len() + c.json_key.len() + 48)
+            .sum();
+        let fields: usize = self
+            .fields
+            .iter()
+            .map(|f| f.name.len() + f.format.len() + 32)
+            .sum();
+        cols
+            + fields
+            + self.fields_json.len()
+            + self.command_verb.len()
+            + std::mem::size_of::<Self>()
+    }
 }
 
 fn column_encode_kind(ty: &Type) -> ColumnEncodeKind {
@@ -234,9 +332,53 @@ fn column_encode_kind(ty: &Type) -> ColumnEncodeKind {
     }
 }
 
+fn estimate_row_size(columns: &[ColumnEncoder]) -> usize {
+    let mut n = 2; // {} or []
+    for (i, c) in columns.iter().enumerate() {
+        if i > 0 {
+            n += 1;
+        }
+        n += c.json_key.len();
+        n += match c.kind {
+            ColumnEncodeKind::Bool => 5,
+            ColumnEncodeKind::Int2 | ColumnEncodeKind::Int4 => 12,
+            ColumnEncodeKind::Int8 => 24,
+            ColumnEncodeKind::Float4 | ColumnEncodeKind::Float8 => 24,
+            ColumnEncodeKind::Uuid => 38,
+            ColumnEncodeKind::Date => 12,
+            ColumnEncodeKind::Timestamp | ColumnEncodeKind::Timestamptz => 32,
+            ColumnEncodeKind::Textual | ColumnEncodeKind::Numeric => 32,
+            ColumnEncodeKind::Json | ColumnEncodeKind::Bytea => 64,
+            ColumnEncodeKind::Other => 48,
+        };
+    }
+    n.max(16)
+}
+
+fn escape_json_object_key(name: &str) -> Box<[u8]> {
+    let mut buf = Vec::with_capacity(name.len() + 4);
+    buf.push(b'"');
+    write_json_escaped_into(&mut buf, name);
+    buf.push(b'"');
+    buf.push(b':');
+    buf.into_boxed_slice()
+}
+
+fn command_verb_from_sql(sql: &str) -> String {
+    let trimmed = sql.trim_start().trim_start_matches('(');
+    trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or("SELECT")
+        .trim_matches(|c: char| c == '(' || c == ';')
+        .to_ascii_uppercase()
+}
+
 struct FormatRowEncoder {
     fields: Vec<NeonField>,
     columns: Vec<ColumnEncoder>,
+    fields_json: Box<[u8]>,
+    command_verb: Box<str>,
     array_mode: bool,
     raw_text_output: bool,
     max_response_bytes: usize,
@@ -256,37 +398,32 @@ impl FormatRowEncoder {
         retain_rows: bool,
         format: ResponseFormat,
     ) -> Result<Self, String> {
-        let fields: Vec<NeonField> = columns
-            .iter()
-            .map(|c| NeonField {
-                name: c.name().to_string(),
-                data_type_id: c.type_().oid(),
-                table_id: c.table_oid().unwrap_or(0),
-                column_id: c.column_id().unwrap_or(0),
-                data_type_size: type_size(c.type_()),
-                data_type_modifier: c.type_modifier(),
-                format: "text".to_string(),
-            })
-            .collect();
-        let col_encoders: Vec<ColumnEncoder> = columns
-            .iter()
-            .map(|c| {
-                let ty = c.type_().clone();
-                ColumnEncoder {
-                    name: c.name().to_string(),
-                    kind: column_encode_kind(&ty),
-                    ty,
-                }
-            })
-            .collect();
+        Self::begin_with_plan(
+            &RowEncodePlan::from_columns(columns, "SELECT"),
+            array_mode,
+            raw_text_output,
+            max_response_bytes,
+            retain_rows,
+            format,
+        )
+    }
 
-        let mut buf = Vec::with_capacity(256);
+    fn begin_with_plan(
+        plan: &RowEncodePlan,
+        array_mode: bool,
+        raw_text_output: bool,
+        max_response_bytes: usize,
+        retain_rows: bool,
+        format: ResponseFormat,
+    ) -> Result<Self, String> {
+        let cap = 256usize.saturating_add(plan.estimated_row_size);
+        let mut buf = Vec::with_capacity(cap);
         {
             let mut w = BoundedWrite::new(&mut buf, max_response_bytes);
             match format {
                 ResponseFormat::Neon => {
                     w.write_all(br#"{"fields":"#).map_err(map_bounded_io)?;
-                    serde_json::to_writer(&mut w, &fields).map_err(map_json_write)?;
+                    w.write_all(&plan.fields_json).map_err(map_bounded_io)?;
                     w.write_all(br#","rows":["#).map_err(map_bounded_io)?;
                 }
                 ResponseFormat::Native => {
@@ -297,8 +434,10 @@ impl FormatRowEncoder {
         }
 
         Ok(Self {
-            fields,
-            columns: col_encoders,
+            fields: plan.fields.to_vec(),
+            columns: plan.columns.to_vec(),
+            fields_json: plan.fields_json.clone(),
+            command_verb: plan.command_verb.clone(),
             // Native wire format always uses object rows.
             array_mode: match format {
                 ResponseFormat::Native => false,
@@ -369,7 +508,7 @@ impl FormatRowEncoder {
                     serde_json::to_writer(&mut w, &command).map_err(map_json_write)?;
                     w.write_all(br#","rowCount":"#).map_err(map_bounded_io)?;
                     match row_count {
-                        Some(n) => write!(&mut w, "{n}").map_err(map_bounded_io)?,
+                        Some(n) => write_itoa_i64(&mut w, n)?,
                         None => w.write_all(b"null").map_err(map_bounded_io)?,
                     }
                     w.write_all(br#","rowAsArray":"#).map_err(map_bounded_io)?;
@@ -380,13 +519,13 @@ impl FormatRowEncoder {
                 ResponseFormat::Native => {
                     w.write_all(br#"],"rowCount":"#).map_err(map_bounded_io)?;
                     match row_count {
-                        Some(n) => write!(&mut w, "{n}").map_err(map_bounded_io)?,
+                        Some(n) => write_itoa_i64(&mut w, n)?,
                         None => w.write_all(b"null").map_err(map_bounded_io)?,
                     }
                     w.write_all(br#","command":"#).map_err(map_bounded_io)?;
                     serde_json::to_writer(&mut w, &command).map_err(map_json_write)?;
                     w.write_all(br#","fields":"#).map_err(map_bounded_io)?;
-                    serde_json::to_writer(&mut w, &self.fields).map_err(map_json_write)?;
+                    w.write_all(&self.fields_json).map_err(map_bounded_io)?;
                     w.write_all(b"}").map_err(map_bounded_io)?;
                 }
             }
@@ -426,8 +565,7 @@ fn write_row_direct(
             if i > 0 {
                 w.write_all(b",").map_err(map_bounded_io)?;
             }
-            serde_json::to_writer(&mut *w, &col.name).map_err(|e| e.to_string())?;
-            w.write_all(b":").map_err(map_bounded_io)?;
+            w.write_all(&col.json_key).map_err(map_bounded_io)?;
             write_cell_direct(w, row, i, col, raw_text_output)?;
         }
         w.write_all(b"}").map_err(map_bounded_io)?;
@@ -448,10 +586,7 @@ fn write_cell_direct(
             let v: Option<bool> = row.try_get(idx).map_err(|e| e.to_string())?;
             match v {
                 None => w.write_all(b"null").map_err(map_bounded_io)?,
-                Some(b) if raw_text_output => {
-                    serde_json::to_writer(&mut *w, if b { "t" } else { "f" })
-                        .map_err(|e| e.to_string())?;
-                }
+                Some(b) if raw_text_output => write_json_string(w, if b { "t" } else { "f" })?,
                 Some(b) => w
                     .write_all(if b { b"true" } else { b"false" })
                     .map_err(map_bounded_io)?,
@@ -461,39 +596,108 @@ fn write_cell_direct(
             let v: Option<i16> = row.try_get(idx).map_err(|e| e.to_string())?;
             match v {
                 None => w.write_all(b"null").map_err(map_bounded_io)?,
-                Some(n) if raw_text_output => {
-                    serde_json::to_writer(&mut *w, &itoa_i64(i64::from(n)))
-                        .map_err(|e| e.to_string())?;
-                }
-                Some(n) => write!(w, "{n}").map_err(map_bounded_io)?,
+                Some(n) if raw_text_output => write_json_itoa_i64(w, i64::from(n))?,
+                Some(n) => write_itoa_i64(w, i64::from(n))?,
             }
         }
         ColumnEncodeKind::Int4 => {
             let v: Option<i32> = row.try_get(idx).map_err(|e| e.to_string())?;
             match v {
                 None => w.write_all(b"null").map_err(map_bounded_io)?,
-                Some(n) if raw_text_output => {
-                    serde_json::to_writer(&mut *w, &itoa_i64(i64::from(n)))
-                        .map_err(|e| e.to_string())?;
-                }
-                Some(n) => write!(w, "{n}").map_err(map_bounded_io)?,
+                Some(n) if raw_text_output => write_json_itoa_i64(w, i64::from(n))?,
+                Some(n) => write_itoa_i64(w, i64::from(n))?,
             }
         }
         ColumnEncodeKind::Int8 => {
             let v: Option<i64> = row.try_get(idx).map_err(|e| e.to_string())?;
             match v {
                 None => w.write_all(b"null").map_err(map_bounded_io)?,
-                Some(n) => {
-                    serde_json::to_writer(&mut *w, &itoa_i64(n)).map_err(|e| e.to_string())?;
+                // int8 is always a JSON string (lossless).
+                Some(n) => write_json_itoa_i64(w, n)?,
+            }
+        }
+        ColumnEncodeKind::Float4 => {
+            let v: Option<f32> = row.try_get(idx).map_err(|e| e.to_string())?;
+            match v {
+                None => w.write_all(b"null").map_err(map_bounded_io)?,
+                Some(n) => write_float32_cell(w, n, raw_text_output)?,
+            }
+        }
+        ColumnEncodeKind::Float8 => {
+            let v: Option<f64> = row.try_get(idx).map_err(|e| e.to_string())?;
+            match v {
+                None => w.write_all(b"null").map_err(map_bounded_io)?,
+                Some(n) => write_float64_cell(w, n, raw_text_output)?,
+            }
+        }
+        ColumnEncodeKind::Textual => {
+            let v: Option<PgTextRef<'_>> = row.try_get(idx).map_err(|e| e.to_string())?;
+            match v {
+                None => w.write_all(b"null").map_err(map_bounded_io)?,
+                Some(t) => write_json_string(w, t.0)?,
+            }
+        }
+        ColumnEncodeKind::Numeric => {
+            let v: Option<PgRawRef<'_>> = row.try_get(idx).map_err(|e| e.to_string())?;
+            match v {
+                None => w.write_all(b"null").map_err(map_bounded_io)?,
+                Some(raw) => {
+                    let s = decode_numeric(raw.0).map_err(|e| e.to_string())?;
+                    write_json_string(w, &s)?;
                 }
             }
         }
-        ColumnEncodeKind::Textual | ColumnEncodeKind::Numeric | ColumnEncodeKind::Uuid => {
-            // Reuse Value path for escaping correctness on text-like types.
-            let val = encode_row_value(row, idx, &col.ty, raw_text_output)?;
-            serde_json::to_writer(&mut *w, &val).map_err(|e| e.to_string())?;
+        ColumnEncodeKind::Uuid => {
+            let v: Option<Uuid> = row.try_get(idx).map_err(|e| e.to_string())?;
+            match v {
+                None => w.write_all(b"null").map_err(map_bounded_io)?,
+                Some(u) => {
+                    let mut buf = Uuid::encode_buffer();
+                    let s = u.hyphenated().encode_lower(&mut buf);
+                    write_json_string(w, s)?;
+                }
+            }
         }
-        _ => {
+        ColumnEncodeKind::Json => {
+            let v: Option<PgRawRef<'_>> = row.try_get(idx).map_err(|e| e.to_string())?;
+            match v {
+                None => w.write_all(b"null").map_err(map_bounded_io)?,
+                Some(raw) => write_pg_json_cell(w, col.ty.oid(), raw.0, raw_text_output)?,
+            }
+        }
+        ColumnEncodeKind::Date => {
+            let v: Option<NaiveDate> = row.try_get(idx).map_err(|e| e.to_string())?;
+            match v {
+                None => w.write_all(b"null").map_err(map_bounded_io)?,
+                Some(d) => {
+                    let mut buf = [0u8; 16];
+                    let n = write_date_ymd(&mut buf, d)?;
+                    write_json_string_bytes(w, &buf[..n])?;
+                }
+            }
+        }
+        ColumnEncodeKind::Timestamp => {
+            let v: Option<NaiveDateTime> = row.try_get(idx).map_err(|e| e.to_string())?;
+            match v {
+                None => w.write_all(b"null").map_err(map_bounded_io)?,
+                Some(ts) => write_json_string(w, &format_timestamp_naive(ts))?,
+            }
+        }
+        ColumnEncodeKind::Timestamptz => {
+            let v: Option<DateTime<Utc>> = row.try_get(idx).map_err(|e| e.to_string())?;
+            match v {
+                None => w.write_all(b"null").map_err(map_bounded_io)?,
+                Some(ts) => write_json_string(w, &format_timestamptz(ts))?,
+            }
+        }
+        ColumnEncodeKind::Bytea => {
+            let v: Option<PgRawRef<'_>> = row.try_get(idx).map_err(|e| e.to_string())?;
+            match v {
+                None => w.write_all(b"null").map_err(map_bounded_io)?,
+                Some(raw) => write_bytea_json_string(w, raw.0)?,
+            }
+        }
+        ColumnEncodeKind::Other => {
             let val = encode_row_value(row, idx, &col.ty, raw_text_output)?;
             serde_json::to_writer(&mut *w, &val).map_err(|e| e.to_string())?;
         }
@@ -888,6 +1092,161 @@ fn itoa_u64(n: u64) -> String {
 }
 
 #[inline]
+fn write_itoa_i64(w: &mut BoundedWrite<'_>, n: i64) -> Result<(), String> {
+    let mut buf = itoa::Buffer::new();
+    w.write_all(buf.format(n).as_bytes())
+        .map_err(map_bounded_io)
+}
+
+#[inline]
+fn write_json_itoa_i64(w: &mut BoundedWrite<'_>, n: i64) -> Result<(), String> {
+    w.write_all(b"\"").map_err(map_bounded_io)?;
+    write_itoa_i64(w, n)?;
+    w.write_all(b"\"").map_err(map_bounded_io)
+}
+
+fn write_float64_cell(
+    w: &mut BoundedWrite<'_>,
+    n: f64,
+    raw_text_output: bool,
+) -> Result<(), String> {
+    if raw_text_output || !n.is_finite() {
+        write_json_string(w, &float_to_pg_text(n))
+    } else {
+        let mut buf = ryu::Buffer::new();
+        w.write_all(buf.format(n).as_bytes())
+            .map_err(map_bounded_io)
+    }
+}
+
+fn write_float32_cell(
+    w: &mut BoundedWrite<'_>,
+    n: f32,
+    raw_text_output: bool,
+) -> Result<(), String> {
+    if raw_text_output || !n.is_finite() {
+        write_json_string(w, &float32_to_pg_text(n))
+    } else {
+        let mut buf = ryu::Buffer::new();
+        w.write_all(buf.format(f64::from(n)).as_bytes())
+            .map_err(map_bounded_io)
+    }
+}
+
+/// Write a JSON string value with RFC 8259 escaping (no intermediate `Value`).
+fn write_json_string(w: &mut BoundedWrite<'_>, s: &str) -> Result<(), String> {
+    w.write_all(b"\"").map_err(map_bounded_io)?;
+    write_json_escaped(w, s)?;
+    w.write_all(b"\"").map_err(map_bounded_io)
+}
+
+fn write_json_string_bytes(w: &mut BoundedWrite<'_>, s: &[u8]) -> Result<(), String> {
+    // Caller guarantees bytes need no escaping (digits / punctuation only).
+    w.write_all(b"\"").map_err(map_bounded_io)?;
+    w.write_all(s).map_err(map_bounded_io)?;
+    w.write_all(b"\"").map_err(map_bounded_io)
+}
+
+fn write_json_escaped(w: &mut BoundedWrite<'_>, s: &str) -> Result<(), String> {
+    let bytes = s.as_bytes();
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc: &[u8] = match b {
+            b'"' => br#"\""#,
+            b'\\' => br#"\\"#,
+            0x08 => br#"\b"#,
+            0x0c => br#"\f"#,
+            b'\n' => br#"\n"#,
+            b'\r' => br#"\r"#,
+            b'\t' => br#"\t"#,
+            0x00..=0x1f => {
+                if i > start {
+                    w.write_all(&bytes[start..i]).map_err(map_bounded_io)?;
+                }
+                w.write_all(br#"\u00"#).map_err(map_bounded_io)?;
+                w.write_all(&[HEX[(b >> 4) as usize], HEX[(b & 0xf) as usize]])
+                    .map_err(map_bounded_io)?;
+                start = i + 1;
+                continue;
+            }
+            _ => continue,
+        };
+        if i > start {
+            w.write_all(&bytes[start..i]).map_err(map_bounded_io)?;
+        }
+        w.write_all(esc).map_err(map_bounded_io)?;
+        start = i + 1;
+    }
+    if start < bytes.len() {
+        w.write_all(&bytes[start..]).map_err(map_bounded_io)?;
+    }
+    Ok(())
+}
+
+fn write_json_escaped_into(buf: &mut Vec<u8>, s: &str) {
+    for &b in s.as_bytes() {
+        match b {
+            b'"' => buf.extend_from_slice(br#"\""#),
+            b'\\' => buf.extend_from_slice(br#"\\"#),
+            0x08 => buf.extend_from_slice(br#"\b"#),
+            0x0c => buf.extend_from_slice(br#"\f"#),
+            b'\n' => buf.extend_from_slice(br#"\n"#),
+            b'\r' => buf.extend_from_slice(br#"\r"#),
+            b'\t' => buf.extend_from_slice(br#"\t"#),
+            0x00..=0x1f => {
+                buf.extend_from_slice(br#"\u00"#);
+                buf.push(HEX[(b >> 4) as usize]);
+                buf.push(HEX[(b & 0xf) as usize]);
+            }
+            _ => buf.push(b),
+        }
+    }
+}
+
+/// Forward PG `json` / `jsonb` wire payload without building `serde_json::Value`.
+///
+/// JSONB binary is version byte `1` followed by JSON text (libpq wire form).
+/// We require UTF-8 and do not inject arbitrary bytes; PG already validated JSON.
+fn write_pg_json_cell(
+    w: &mut BoundedWrite<'_>,
+    oid: u32,
+    raw: &[u8],
+    raw_text_output: bool,
+) -> Result<(), String> {
+    let json_bytes = if oid == 3802 {
+        if raw.first().copied() != Some(1) {
+            return Err("unsupported JSONB encoding version".into());
+        }
+        &raw[1..]
+    } else {
+        raw
+    };
+    let s = std::str::from_utf8(json_bytes).map_err(|e| e.to_string())?;
+    if raw_text_output {
+        write_json_string(w, s)
+    } else {
+        w.write_all(json_bytes).map_err(map_bounded_io)
+    }
+}
+
+fn write_bytea_json_string(w: &mut BoundedWrite<'_>, bytes: &[u8]) -> Result<(), String> {
+    // JSON string for `\xab...` → `"\\xab..."`
+    w.write_all(br#""\\x"#).map_err(map_bounded_io)?;
+    for &byte in bytes {
+        let hex = [HEX[(byte >> 4) as usize], HEX[(byte & 0xf) as usize]];
+        w.write_all(&hex).map_err(map_bounded_io)?;
+    }
+    w.write_all(b"\"").map_err(map_bounded_io)
+}
+
+fn write_date_ymd(buf: &mut [u8], d: NaiveDate) -> Result<usize, String> {
+    use std::io::Write as _;
+    let mut cursor = std::io::Cursor::new(&mut buf[..]);
+    write!(cursor, "{}", d.format("%Y-%m-%d")).map_err(|e| e.to_string())?;
+    Ok(cursor.position() as usize)
+}
+
+#[inline]
 fn number_from_f64(n: f64) -> Value {
     Number::from_f64(n)
         .map(Value::Number)
@@ -978,6 +1337,38 @@ fn parse_command_tag(tag: &str) -> (String, Option<i64>) {
     }
     .and_then(|s| s.parse::<i64>().ok());
     (command, count)
+}
+
+/// Borrowed UTF-8 text from a PG row cell (no `String` allocation).
+struct PgTextRef<'a>(&'a str);
+
+impl<'a> FromSql<'a> for PgTextRef<'a> {
+    fn from_sql(
+        _ty: &Type,
+        raw: &'a [u8],
+    ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(PgTextRef(std::str::from_utf8(raw)?))
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        matches!(ty.oid(), 25 | 1043 | 1042 | 19 | 18)
+    }
+}
+
+/// Borrowed raw cell bytes (numeric / json / bytea direct encode).
+struct PgRawRef<'a>(&'a [u8]);
+
+impl<'a> FromSql<'a> for PgRawRef<'a> {
+    fn from_sql(
+        _ty: &Type,
+        raw: &'a [u8],
+    ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(PgRawRef(raw))
+    }
+
+    fn accepts(_ty: &Type) -> bool {
+        true
+    }
 }
 
 /// Enum labels (and other text-shaped binary payloads).
@@ -1302,5 +1693,99 @@ mod tests {
             0, 0, // dscale
         ];
         assert_eq!(decode_numeric(&raw).unwrap(), "0");
+    }
+
+    #[test]
+    fn numeric_nan_and_neg() {
+        let nan = [0u8, 0, 0, 0, 0xC0, 0x00, 0, 0];
+        assert_eq!(decode_numeric(&nan).unwrap(), "NaN");
+        // ndigits=1, weight=0, sign=NEG, dscale=0, digit=1
+        let neg = [0u8, 1, 0, 0, 0x40, 0x00, 0, 0, 0, 1];
+        assert_eq!(decode_numeric(&neg).unwrap(), "-1");
+    }
+
+    #[test]
+    fn json_escape_unicode_and_controls() {
+        let mut buf = Vec::new();
+        {
+            let mut w = BoundedWrite::new(&mut buf, 1024);
+            write_json_string(&mut w, "a\"b\\c\n\u{0001}世界").unwrap();
+        }
+        let s = String::from_utf8(buf).unwrap();
+        assert_eq!(s, r#""a\"b\\c\n\u0001世界""#);
+    }
+
+    #[test]
+    fn json_escape_null_empty() {
+        let mut buf = Vec::new();
+        {
+            let mut w = BoundedWrite::new(&mut buf, 1024);
+            write_json_string(&mut w, "").unwrap();
+        }
+        assert_eq!(buf, b"\"\"");
+    }
+
+    #[test]
+    fn escaped_object_key_fragment() {
+        let key = escape_json_object_key("a\"b");
+        assert_eq!(&key[..], br#""a\"b":"#);
+    }
+
+    #[test]
+    fn bytea_json_string_direct() {
+        let mut buf = Vec::new();
+        {
+            let mut w = BoundedWrite::new(&mut buf, 1024);
+            write_bytea_json_string(&mut w, &[0xde, 0xad]).unwrap();
+        }
+        assert_eq!(String::from_utf8(buf).unwrap(), r#""\\xdead""#);
+    }
+
+    #[test]
+    fn jsonb_version_reject() {
+        let mut buf = Vec::new();
+        let mut w = BoundedWrite::new(&mut buf, 1024);
+        let err = write_pg_json_cell(&mut w, 3802, b"\x02{}", false).unwrap_err();
+        assert!(err.contains("JSONB"));
+    }
+
+    #[test]
+    fn json_forward_and_raw_text() {
+        let mut buf = Vec::new();
+        {
+            let mut w = BoundedWrite::new(&mut buf, 1024);
+            write_pg_json_cell(&mut w, 114, br#"{"a":1}"#, false).unwrap();
+        }
+        assert_eq!(buf, br#"{"a":1}"#);
+
+        buf.clear();
+        {
+            let mut w = BoundedWrite::new(&mut buf, 1024);
+            write_pg_json_cell(&mut w, 3802, b"\x01{\"a\":1}", true).unwrap();
+        }
+        assert_eq!(String::from_utf8(buf).unwrap(), r#""{\"a\":1}""#);
+    }
+
+    #[test]
+    fn float_specials_as_strings() {
+        let mut buf = Vec::new();
+        {
+            let mut w = BoundedWrite::new(&mut buf, 1024);
+            write_float64_cell(&mut w, f64::NAN, false).unwrap();
+        }
+        assert_eq!(buf, b"\"NaN\"");
+        buf.clear();
+        {
+            let mut w = BoundedWrite::new(&mut buf, 1024);
+            write_float64_cell(&mut w, f64::INFINITY, false).unwrap();
+        }
+        assert_eq!(buf, b"\"Infinity\"");
+    }
+
+    #[test]
+    fn command_verb_helpers() {
+        assert_eq!(command_verb_from_sql("  insert into t values (1)"), "INSERT");
+        assert_eq!(command_tag_for_verb("INSERT", 2), "INSERT 0 2");
+        assert_eq!(command_tag_for_query("SELECT 1", 1), "SELECT 1");
     }
 }

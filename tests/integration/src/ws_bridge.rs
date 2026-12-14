@@ -21,6 +21,8 @@ fn test_args() -> Args {
         max_connections: 20,
         max_connections_per_pool: 4,
         max_pools: 16,
+        max_pending_acquires_per_pool: 0,
+        max_pending_acquires_global: 0,
         statement_timeout_ms: 10_000,
         acquire_timeout_ms: 5_000,
         connect_timeout_ms: 5_000,

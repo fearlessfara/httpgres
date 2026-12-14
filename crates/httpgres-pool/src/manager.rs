@@ -1,18 +1,20 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::pin::pin;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use httpgres_protocol::{CredentialIdentity, ParsedCredentials};
 use thiserror::Error;
-use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
-use tokio_postgres::{Client, Config, NoTls, Statement};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio_postgres::{Client, Config, NoTls};
 use tracing::{debug, warn};
 
 use crate::budget::{BudgetPermit, ConnectionBudget};
 use crate::session::sql_may_dirty_session;
 use crate::stmt_cache::{CachedStmt, StmtLru};
 use crate::tls::UpstreamTls;
+use crate::wait::IdleWait;
 
 #[derive(Debug, Clone)]
 pub struct UpstreamConfig {
@@ -48,6 +50,10 @@ pub struct PoolConfig {
     pub revalidate_interval: Duration,
     /// Max cached prepared statements per physical connection.
     pub max_cached_statements: usize,
+    /// Max pending acquire waiters per identity pool (`0` = unlimited).
+    pub max_pending_acquires_per_pool: usize,
+    /// Max pending acquire waiters process-wide (`0` = unlimited).
+    pub max_pending_acquires_global: usize,
 }
 
 impl Default for PoolConfig {
@@ -62,6 +68,8 @@ impl Default for PoolConfig {
             statement_timeout: Duration::from_secs(30),
             revalidate_interval: Duration::from_secs(5 * 60),
             max_cached_statements: 64,
+            max_pending_acquires_per_pool: 0,
+            max_pending_acquires_global: 0,
         }
     }
 }
@@ -111,13 +119,16 @@ struct IdentityPool {
     identity: CredentialIdentity,
     semaphore: Arc<Semaphore>,
     idle: Mutex<Vec<IdleConn>>,
-    /// Wakes acquire waiters when an idle connection is returned.
-    idle_notify: Notify,
+    /// Fair idle wake gate (`notify_one` for single returns; `notify_all` for
+    /// multi-slot frees / eviction). See [`crate::wait`].
+    idle_wait: Arc<IdleWait>,
     /// Single-flight gate for auth / revalidation.
     auth_lock: Mutex<()>,
     last_validated: Mutex<Instant>,
     /// Active checkouts (not idle). Used for empty-pool eviction.
     active: AtomicU64,
+    /// Pending acquire waiters admitted against per-pool limit.
+    pending_acquires: AtomicUsize,
 }
 
 pub struct PooledClient {
@@ -165,11 +176,11 @@ impl PooledClient {
     }
 
     /// Prepare with a per-connection LRU cache (survives light recycle).
-    /// Also returns cached SQL dirty classification (computed once per miss).
-    pub async fn prepare_cached(&mut self, sql: &str) -> Result<(Statement, bool), PoolError> {
+    /// Returns statement handle, dirty classification, and row encode plan.
+    pub async fn prepare_cached(&mut self, sql: &str) -> Result<CachedStmt, PoolError> {
         if let Some(cached) = self.stmts.get(sql) {
             metrics::counter!("httpgres_stmt_cache_total", "result" => "hit").increment(1);
-            return Ok((cached.stmt, cached.may_dirty));
+            return Ok(cached);
         }
         metrics::counter!("httpgres_stmt_cache_total", "result" => "miss").increment(1);
         let max = self.manager.config.max_cached_statements.max(1);
@@ -182,16 +193,18 @@ impl PooledClient {
             .map_err(PoolError::Postgres)?;
         metrics::histogram!("httpgres_statement_prepare_duration_seconds")
             .record(prepare_started.elapsed().as_secs_f64());
-        let entry = CachedStmt {
-            stmt: stmt.clone(),
-            may_dirty,
-        };
-        if self.stmts.insert(sql.to_string(), entry, max).is_some() {
+        let entry = CachedStmt::new(stmt, may_dirty, sql);
+        if self
+            .stmts
+            .insert(sql.to_string(), entry.clone(), max)
+            .is_some()
+        {
             // Evicted handle is dropped; server-side prepare is cleared on
             // DISCARD ALL / connection close (bounded by max_cached_statements).
             metrics::counter!("httpgres_stmt_cache_total", "result" => "evict").increment(1);
         }
-        Ok((stmt, may_dirty))
+        metrics::gauge!("httpgres_stmt_cache_plan_bytes").set(self.stmts.plan_bytes() as f64);
+        Ok(entry)
     }
 
     /// Resolve many SQL strings: cache hits first, then bounded pipelined
@@ -204,7 +217,7 @@ impl PooledClient {
     pub async fn prepare_cached_many(
         &mut self,
         sqls: &[&str],
-    ) -> Result<Vec<Statement>, PoolError> {
+    ) -> Result<Vec<CachedStmt>, PoolError> {
         use std::collections::HashMap;
 
         /// Max concurrent prepare misses in flight on one connection.
@@ -246,10 +259,7 @@ impl PooledClient {
                 .record(prepare_started.elapsed().as_secs_f64());
             for (sql, result) in chunk.iter().zip(prepared) {
                 let stmt = result.map_err(PoolError::Postgres)?;
-                let entry = CachedStmt {
-                    stmt: stmt.clone(),
-                    may_dirty: sql_may_dirty_session(sql),
-                };
+                let entry = CachedStmt::new(stmt, sql_may_dirty_session(sql), sql);
                 if self
                     .stmts
                     .insert((*sql).to_string(), entry.clone(), max)
@@ -267,10 +277,11 @@ impl PooledClient {
             out.push(
                 by_sql
                     .get(sql)
-                    .map(|c| c.stmt.clone())
+                    .cloned()
                     .expect("every SQL prepared or cached"),
             );
         }
+        metrics::gauge!("httpgres_stmt_cache_plan_bytes").set(self.stmts.plan_bytes() as f64);
         Ok(out)
     }
 }
@@ -316,6 +327,9 @@ pub enum PoolError {
     TooManyPools,
     #[error("connection acquire timed out")]
     AcquireTimeout,
+    /// Pending acquire queue is at the configured limit (admission control).
+    #[error("connection pool overloaded")]
+    AcquireOverloaded,
     #[error("upstream connection error")]
     Connect(#[source] tokio_postgres::Error),
     #[error("postgres error")]
@@ -334,8 +348,10 @@ struct PoolManagerInner {
     total_active: AtomicU64,
     /// Aggregate idle connections across all identity pools (no pool_id label).
     total_idle: AtomicU64,
-    /// Requests currently blocked on idle_notify (no pool_id label).
+    /// Requests currently blocked on idle wait (no pool_id label).
     waiting: AtomicU64,
+    /// Global pending acquire admissions (when max_pending_acquires_global > 0).
+    pending_acquires_global: AtomicUsize,
 }
 
 impl PoolManagerInner {
@@ -396,6 +412,71 @@ impl Drop for WaitingGuard<'_> {
     }
 }
 
+/// RAII admission slot for bounded pending acquires (per-pool and/or global).
+struct AdmissionGuard<'a> {
+    inner: &'a PoolManagerInner,
+    pool: &'a IdentityPool,
+    holds_pool: bool,
+    holds_global: bool,
+}
+
+impl<'a> AdmissionGuard<'a> {
+    fn try_enter(
+        inner: &'a PoolManagerInner,
+        pool: &'a IdentityPool,
+    ) -> Result<Self, PoolError> {
+        let mut guard = Self {
+            inner,
+            pool,
+            holds_pool: false,
+            holds_global: false,
+        };
+
+        let max_global = inner.config.max_pending_acquires_global;
+        if max_global > 0 {
+            let prev = inner
+                .pending_acquires_global
+                .fetch_add(1, Ordering::AcqRel);
+            if prev >= max_global {
+                inner
+                    .pending_acquires_global
+                    .fetch_sub(1, Ordering::AcqRel);
+                metrics::counter!("httpgres_pool_acquire_total", "result" => "overloaded")
+                    .increment(1);
+                return Err(PoolError::AcquireOverloaded);
+            }
+            guard.holds_global = true;
+        }
+
+        let max_pool = inner.config.max_pending_acquires_per_pool;
+        if max_pool > 0 {
+            let prev = pool.pending_acquires.fetch_add(1, Ordering::AcqRel);
+            if prev >= max_pool {
+                pool.pending_acquires.fetch_sub(1, Ordering::AcqRel);
+                metrics::counter!("httpgres_pool_acquire_total", "result" => "overloaded")
+                    .increment(1);
+                return Err(PoolError::AcquireOverloaded);
+            }
+            guard.holds_pool = true;
+        }
+
+        Ok(guard)
+    }
+}
+
+impl Drop for AdmissionGuard<'_> {
+    fn drop(&mut self) {
+        if self.holds_pool {
+            self.pool.pending_acquires.fetch_sub(1, Ordering::AcqRel);
+        }
+        if self.holds_global {
+            self.inner
+                .pending_acquires_global
+                .fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
 pub struct PoolManager {
     inner: Arc<PoolManagerInner>,
 }
@@ -421,6 +502,7 @@ impl PoolManager {
                 total_active: AtomicU64::new(0),
                 total_idle: AtomicU64::new(0),
                 waiting: AtomicU64::new(0),
+                pending_acquires_global: AtomicUsize::new(0),
             }),
         }
     }
@@ -445,34 +527,74 @@ impl PoolManager {
 
         let deadline = Instant::now() + self.inner.config.acquire_timeout;
         loop {
-            // Prefer idle first — idle connections already hold permits.
-            if let Some(pooled) = self.try_take_idle(&pool).await {
-                return Ok(pooled);
-            }
+            // Fairness: when waiters are already queued, new arrivals must join
+            // the FIFO wait path instead of stealing idle / creating connections.
+            if !pool.idle_wait.has_waiters() {
+                // Prefer idle first — idle connections already hold permits.
+                if let Some(pooled) = self.try_take_idle(&pool).await {
+                    return Ok(pooled);
+                }
 
-            // Try to open a new physical connection without blocking.
-            if let Some(pooled) = self.try_connect_new(&pool).await? {
-                return Ok(pooled);
+                // Try to open a new physical connection without blocking.
+                if let Some(pooled) = self.try_connect_new(&pool).await? {
+                    return Ok(pooled);
+                }
             }
 
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                metrics::counter!("httpgres_pool_acquire_timeouts_total").increment(1);
                 return Err(PoolError::AcquireTimeout);
             }
 
-            // Idle holds pool+budget permits for its full lifetime, so waiters
-            // cannot block on semaphore acquire for recycled connections. Wake
-            // on idle return / slot free via Notify instead.
+            // Bounded admission before entering the wait path.
+            let _admission = AdmissionGuard::try_enter(&self.inner, &pool)?;
             let _waiting = WaitingGuard::enter(&self.inner);
+            let mut wait_guard = pool.idle_wait.begin_wait();
             let wait_started = Instant::now();
-            let notified = pool.idle_notify.notified();
-            match tokio::time::timeout(remaining, notified).await {
-                Ok(()) => {
+
+            // Stay in one WaitGuard session across notify wakeups so cancel
+            // relay and waiter accounting stay correct.
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    metrics::counter!("httpgres_pool_acquire_timeouts_total").increment(1);
+                    return Err(PoolError::AcquireTimeout);
+                }
+
+                // Race-free: register Notified interest BEFORE the final idle
+                // / connect check so a return between check and await wakes us.
+                let mut notified = pin!(pool.idle_wait.notified());
+                let _ = notified.as_mut().enable();
+
+                if let Some(pooled) = self.try_take_idle(&pool).await {
+                    wait_guard.mark_acquired();
                     metrics::histogram!("httpgres_pool_wait_duration_seconds")
                         .record(wait_started.elapsed().as_secs_f64());
-                    continue;
+                    return Ok(pooled);
                 }
-                Err(_) => return Err(PoolError::AcquireTimeout),
+                match self.try_connect_new(&pool).await {
+                    Ok(Some(pooled)) => {
+                        wait_guard.mark_acquired();
+                        metrics::histogram!("httpgres_pool_wait_duration_seconds")
+                            .record(wait_started.elapsed().as_secs_f64());
+                        return Ok(pooled);
+                    }
+                    Ok(None) => {}
+                    Err(e) => return Err(e),
+                }
+
+                match tokio::time::timeout(remaining, notified.as_mut()).await {
+                    Ok(()) => {
+                        metrics::histogram!("httpgres_pool_wait_duration_seconds")
+                            .record(wait_started.elapsed().as_secs_f64());
+                        continue;
+                    }
+                    Err(_) => {
+                        metrics::counter!("httpgres_pool_acquire_timeouts_total").increment(1);
+                        return Err(PoolError::AcquireTimeout);
+                    }
+                }
             }
         }
     }
@@ -492,6 +614,8 @@ impl PoolManager {
                         "pool_id" => pool.pool_id.to_string()
                     )
                     .set(after as f64);
+                    // Expired idle frees permits — wake waiters to try connect.
+                    pool.idle_wait.notify_all();
                 }
                 return None;
             }
@@ -500,6 +624,10 @@ impl PoolManager {
         let removed = before.saturating_sub(after);
         if removed > 0 {
             self.inner.record_idle_delta(-(removed as i64));
+        }
+        // removed includes the taken conn; any extra were expired and freed permits.
+        if removed > 1 {
+            pool.idle_wait.notify_all();
         }
         metrics::gauge!("httpgres_idle_connections", "pool_id" => pool.pool_id.to_string())
             .set(after as f64);
@@ -648,10 +776,11 @@ impl PoolManager {
             identity: creds.identity,
             semaphore: Arc::new(Semaphore::new(self.inner.config.max_connections_per_pool)),
             idle: Mutex::new(Vec::new()),
-            idle_notify: Notify::new(),
+            idle_wait: Arc::new(IdleWait::new()),
             auth_lock: Mutex::new(()),
             last_validated: Mutex::new(Instant::now()),
             active: AtomicU64::new(0),
+            pending_acquires: AtomicUsize::new(0),
         });
         let pool_permit = pool
             .semaphore
@@ -799,6 +928,8 @@ impl PoolManager {
                     )
                     .set(0.0);
                 }
+                // Eviction: do not strand waiters (notify_all, not notify_one).
+                pool.idle_wait.notify_all();
                 metrics::counter!("httpgres_pool_rotation_invalidations_total").increment(1);
             }
         }
@@ -819,6 +950,7 @@ impl PoolManager {
             )
             .set(0.0);
         }
+        pool.idle_wait.notify_all();
         metrics::gauge!("httpgres_pools").set(pools.len() as f64);
         metrics::counter!("httpgres_pool_auth_invalidations_total").increment(1);
     }
@@ -831,7 +963,8 @@ impl PoolManager {
             .set(len as f64);
         drop(idle);
         self.inner.record_idle_delta(1);
-        pool.idle_notify.notify_waiters();
+        // Single connection returned: wake one FIFO waiter (not a broadcast).
+        pool.idle_wait.notify_one();
     }
 
     pub async fn pool_stats(&self) -> (usize, usize) {
@@ -868,7 +1001,8 @@ impl PoolManager {
                 .set(idle.len() as f64);
             if dropped > 0 {
                 self.inner.record_idle_delta(-(dropped as i64));
-                pool.idle_notify.notify_waiters();
+                // Multiple slots may free → wake all waiters to retry connect.
+                pool.idle_wait.notify_all();
             }
             let inactive = idle.is_empty() && pool.active.load(Ordering::Relaxed) == 0;
             if inactive {
@@ -899,12 +1033,13 @@ impl PoolManagerInner {
         needs_rollback: bool,
     ) {
         if client.is_closed() {
-            pool.idle_notify.notify_waiters();
+            // Permit freed without idle push: wake all so waiters can connect.
+            pool.idle_wait.notify_all();
             return;
         }
         let now = Instant::now();
         if now.duration_since(created_at) > self.config.max_lifetime {
-            pool.idle_notify.notify_waiters();
+            pool.idle_wait.notify_all();
             return;
         }
 
@@ -924,13 +1059,13 @@ impl PoolManagerInner {
         if dirty {
             if let Err(e) = client.batch_execute("ROLLBACK").await {
                 debug!(error = %e, "rollback before recycle failed");
-                pool.idle_notify.notify_waiters();
+                pool.idle_wait.notify_all();
                 return;
             }
             metrics::counter!("httpgres_pool_recycle_total", "mode" => "full").increment(1);
             if let Err(e) = client.batch_execute("DISCARD ALL").await {
                 debug!(error = %e, "discard all failed; dropping connection");
-                pool.idle_notify.notify_waiters();
+                pool.idle_wait.notify_all();
                 return;
             }
             stmts.clear();
@@ -943,7 +1078,7 @@ impl PoolManagerInner {
                 .await
             {
                 debug!(error = %e, "failed to restore session after discard");
-                pool.idle_notify.notify_waiters();
+                pool.idle_wait.notify_all();
                 return;
             }
             metrics::histogram!(
@@ -961,7 +1096,7 @@ impl PoolManagerInner {
                 .await
             {
                 debug!(error = %e, "light recycle rollback/unlock failed");
-                pool.idle_notify.notify_waiters();
+                pool.idle_wait.notify_all();
                 return;
             }
             metrics::counter!("httpgres_pool_recycle_total", "mode" => "light").increment(1);
@@ -986,7 +1121,8 @@ impl PoolManagerInner {
             .set(len as f64);
         drop(idle);
         self.record_idle_delta(1);
-        pool.idle_notify.notify_waiters();
+        // Single recycled connection → one FIFO waiter.
+        pool.idle_wait.notify_one();
     }
 
     async fn connect_with_password(

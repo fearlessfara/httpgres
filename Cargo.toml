@@ -75,5 +75,6 @@ url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 ipnet = "2"
 itoa = "1"
+ryu = "1"
 zeroize = { version = "1", features = ["std"] }
 subtle = "2"
