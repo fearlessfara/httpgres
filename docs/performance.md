@@ -4,8 +4,9 @@ This document tracks the Phase 0–10 performance programme. **Numbers are never
 
 Related artefacts:
 
-- [`performance-baseline.md`](performance-baseline.md) / [`performance-baseline.json`](performance-baseline.json) — Phase 0 baseline (frozen before production-code changes)
-- [`performance-results.md`](performance-results.md) / [`performance-results.json`](performance-results.json) — post-phase comparisons
+- [`performance-baseline.md`](performance-baseline.md) / [`performance-baseline.json`](performance-baseline.json) — Phase 0 baseline (**frozen**; not overwritten by later gap fills)
+- [`performance-results.md`](performance-results.md) / [`performance-results.json`](performance-results.json) — post-phase / gap-fill comparisons
+- [`perf-runs/`](perf-runs/) — raw tables from gap-fill lab runs (extended matrix, allocators, SDK cold/warm, Criterion excerpts)
 - [`benchmarks.md`](benchmarks.md) — earlier multi-transport SELECT 1 harness notes
 
 ## Non-negotiables
@@ -16,19 +17,17 @@ Preserve HTTP/WS APIs, Neon + native + SDK compatibility, auth/credential isolat
 
 | Phase | Focus |
 |------:|-------|
-| 0 | Extended baselines (workloads × transports × concurrency) — **done** |
-| 1 | Single-pass response serialisation — **done** (see results) |
+| 0 | Extended baselines — **done** (frozen Linux lab); gap-fill **extended** suite + c=128/256 recorded on macOS ARM64 lab (see results) |
+| 1 | Single-pass response serialisation — **done** |
 | 2 | Incremental PostgreSQL row processing — **done** |
-| 3 | Eliminate unnecessary allocations and copies — **done** |
-| 4 | Connection pool optimisation — **done** (skip clean-path ROLLBACK) |
+| 3 | Eliminate unnecessary allocations and copies — **done** (alloc bytes/req still tooling-limited) |
+| 4 | Connection pool optimisation + isolation tests — **done** (advisory-lock dirty heuristic + expanded isolation matrix) |
 | 5 | Bounded per-connection LRU statement cache — **done** |
-| 6 | Batch execution and pipelining — **done** (prepare dedupe) |
+| 6 | Batch execution and pipelining — **done** (dedupe + **bounded pipelined prepare misses**) |
 | 7 | Type conversion hot paths — **done** (`itoa` / `Number`) |
-| 8 | WebSocket bridge buffering — **done** (`Bytes` frames) |
-| 9 | SDK performance (Rust / TS / Python) — **done** (keep-alive) |
-| 10 | Build/runtime — **done** (thin LTO + `codegen-units=1`) |
-
-After each phase: run tests + benches, compare to Phase 0, record CPU/mem/latency, revert worthless changes.
+| 8 | WebSocket bridge buffering — **done** (`Bytes` frames + buffer-size Criterion benches) |
+| 9 | SDK performance — **done** (keep-alive + **cold vs warm** benches) |
+| 10 | Build/runtime — **done** (thin LTO kept; mimalloc/jemalloc/PGO **evaluated**, not defaulted) |
 
 ## Soft objectives (not guarantees)
 
@@ -39,22 +38,30 @@ After each phase: run tests + benches, compare to Phase 0, record CPU/mem/latenc
 - +30–60% batch QPS
 - −30% saturated p99
 
-## How to reproduce Phase 0
+## How to reproduce
 
 ```bash
-# Postgres 16+ with examples/docker-compose/init.sql roles
+# Postgres 16+ with examples/docker-compose/init.sql roles (or docker compose up -d postgres)
 ./scripts/perf/run-baseline.sh
 
-# Smaller matrix while iterating:
-HTTPGRES_PERF_SUITE=core HTTPGRES_PERF_CONCURRENCY=1,4,16 ./scripts/perf/run-baseline.sh
+# Fuller matrix (c through 256 + rows_10000 / batch_100):
+./scripts/perf/run-extended.sh
 
-# Full catalogue (long):
-HTTPGRES_PERF_SUITE=baseline HTTPGRES_PERF_CONCURRENCY=1,4,16,32,64,128,256 ./scripts/perf/run-baseline.sh
+# Allocator A/B (does not flip the default):
+./scripts/perf/compare-allocators.sh
+
+# SDK cold vs warm (gateway must be up):
+./scripts/perf/run-sdk-cold-warm.sh
+
+# Optional PGO / heaptrack / flamegraph (skip cleanly if tooling missing):
+./scripts/perf/run-pgo-eval.sh
+./scripts/perf/run-alloc-profile.sh
 ```
 
-Criterion micro-smoke (stats helper; not a substitute for the suite):
+Criterion micros:
 
 ```bash
+cargo bench -p httpgres-benchmarks --bench hot_path
 cargo bench -p httpgres-benchmarks --bench smoke
 ```
 
@@ -64,10 +71,14 @@ Implemented in `tests/benchmarks/src/workloads.rs`:
 
 `select_1`, `param_select`, `prep_cache_hit`, `prep_cache_miss`, `rows_{10,100,1000,10000}`, `wide_rows`, `json_jsonb`, `types_mixed`, `arrays`, `insert`, `update`, `insert_returning`, `batch_{5,10,50,100}`, `mixed_rw`, `multi_cred`, `response_limit_reject`, `pool_saturation`.
 
+Suites: `smoke`, `core`, `quick-baseline`, `extended`, `baseline`.
+
 ## Transports
 
 `direct_postgres`, `direct_postgres_prepared`, `pgbouncer` (optional), `httpgres_http1_neon`, `httpgres_http2_neon`, `httpgres_native_v1`, `httpgres_official_client`, `httpgres_websocket_bridge`.
 
 ## Metrics
 
-Warm p50 / p95 / p99 / p99.9, QPS (RPS), error rate, optional gateway RSS / CPU jiffies from `/proc` when `HTTPGRES_BENCH_GATEWAY_PID` is set. Allocation and flamegraph tooling (DHAT / heaptrack) are used in later phases on hot paths; Criterion covers microbenchmarks.
+Warm p50 / p95 / p99 / p99.9, QPS (RPS), error rate, gateway RSS / CPU time deltas when `HTTPGRES_BENCH_GATEWAY_PID` is set (Linux `/proc` or macOS `ps`). Markdown tables include CPUΔ and CPU/req when sampled.
+
+**Not claimed without tooling:** per-request heap allocations/bytes (heaptrack/DHAT skipped when absent — see [`perf-runs/alloc-profile.md`](perf-runs/alloc-profile.md)). Criterion covers encode/copy micros; flamegraphs skipped unless `cargo-flamegraph` is installed.

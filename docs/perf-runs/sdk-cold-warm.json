@@ -1,0 +1,29 @@
+{
+  "generated_at_utc": "2026-12-14T16:56:07Z",
+  "gateway": "http://127.0.0.1:8080",
+  "iterations": 80,
+  "sdks": {
+    "rust_official_client": {
+      "cold_first_us": 12324,
+      "init_time_us": 432,
+      "warm_p50_us": 477,
+      "warm_p95_us": 563,
+      "qps": 1988.4957072230393,
+      "notes": "first_query_us \u2248 cold; warm_* from harness after warmup"
+    },
+    "typescript_fetch": {
+      "cold_first_ms": 39.04975,
+      "cold_p50_ms": 1.4600420000000014,
+      "warm_p50_ms": 0.5618750000000006,
+      "warm_p95_ms": 0.8796249999999901,
+      "warm_samples": 80
+    },
+    "python_urllib": {
+      "cold_first_ms": 4.180999999999997,
+      "cold_p50_ms": 0.7107919999999948,
+      "warm_p50_ms": 0.5407919999999983,
+      "warm_p95_ms": 0.7263330000000026,
+      "warm_samples": 80
+    }
+  }
+}

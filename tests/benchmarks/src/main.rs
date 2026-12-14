@@ -14,7 +14,7 @@ use anyhow::{bail, Context, Result};
 use base64::Engine;
 use clap::Parser;
 use httpgres_bridge::{Bridge, BridgeConfig};
-use resources::{discover_gateway_pid, sample_gateway};
+use resources::{discover_gateway_pid, merge_delta, sample_gateway};
 use stats::{summarize, RunResult};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -428,7 +428,8 @@ async fn run_one(
     concurrency: u32,
     iterations: u32,
 ) -> Result<RunResult> {
-    match transport {
+    let before = sample_gateway(env.gateway_pid);
+    let mut result = match transport {
         Transport::DirectPostgres => {
             run_pg(
                 env,
@@ -486,7 +487,10 @@ async fn run_one(
         Transport::WebsocketBridge => {
             run_websocket_bridge(env, transport, workload, concurrency, iterations).await
         }
-    }
+    }?;
+    let after = sample_gateway(env.gateway_pid);
+    result.resources = merge_delta(before, after, result.warm.samples);
+    Ok(result)
 }
 
 fn identity_for<'a>(
@@ -1367,17 +1371,29 @@ fn render_markdown(
     md.push_str(&format!("- Default iterations/worker: `{iterations}`\n"));
     md.push_str(&format!("- Concurrency: `{concurrencies:?}`\n"));
     md.push_str(&format!("- Generated (unix): `{}`\n\n", chrono_like_now()));
-    md.push_str("| Transport | Workload | Conc | p50 µs | p95 µs | p99 µs | p99.9 µs | QPS | Errors | RSS kB |\n");
-    md.push_str("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    md.push_str("| Transport | Workload | Conc | p50 µs | p95 µs | p99 µs | p99.9 µs | QPS | Errors | RSS kB | CPUΔ | CPU/req |\n");
+    md.push_str("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
     for r in results {
         let rss = r
             .resources
             .as_ref()
-            .and_then(|x| x.gateway_rss_kb)
+            .and_then(|x| x.peak_rss_kb.or(x.gateway_rss_kb))
             .map(|v| v.to_string())
             .unwrap_or_else(|| "-".into());
+        let cpu_delta = r
+            .resources
+            .as_ref()
+            .and_then(|x| x.gateway_cpu_delta)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "-".into());
+        let cpu_per = r
+            .resources
+            .as_ref()
+            .and_then(|x| x.cpu_units_per_request)
+            .map(|v| format!("{v:.4}"))
+            .unwrap_or_else(|| "-".into());
         md.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {:.1} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {:.1} | {} | {} | {} | {} |\n",
             r.transport,
             r.workload,
             r.concurrency,
@@ -1387,7 +1403,9 @@ fn render_markdown(
             r.warm.p999_us,
             r.qps,
             r.errors,
-            rss
+            rss,
+            cpu_delta,
+            cpu_per
         ));
     }
     if !skipped.is_empty() {

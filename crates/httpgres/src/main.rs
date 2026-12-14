@@ -8,6 +8,17 @@ use httpgres::config::{BridgeArgs, Cli, Command, ServeArgs, TlsMode};
 use httpgres::{app, metrics, otel, state::AppState};
 use tracing::info;
 
+#[cfg(all(feature = "mimalloc", feature = "jemalloc"))]
+compile_error!("enable only one of httpgres features: mimalloc or jemalloc");
+
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(feature = "jemalloc")]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();

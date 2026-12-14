@@ -16,10 +16,19 @@ pub struct LatencyStats {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ResourceSample {
-    /// Gateway process RSS from /proc/<pid>/status (kB), if available.
+    /// Gateway process RSS (kB) at end of the run, if available.
     pub gateway_rss_kb: Option<u64>,
-    /// Gateway voluntary + involuntary context switches delta when sampled.
+    /// Absolute CPU time units at end of the run (Linux jiffies or `ps` centiseconds).
     pub gateway_cpu_jiffies: Option<u64>,
+    /// CPU time units consumed during the measured window (end − start), if both samples exist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gateway_cpu_delta: Option<u64>,
+    /// `gateway_cpu_delta / samples` when both are known. Units match `gateway_cpu_jiffies`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_units_per_request: Option<f64>,
+    /// Peak RSS observed across start/end samples (kB).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_rss_kb: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]

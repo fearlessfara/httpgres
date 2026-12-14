@@ -187,6 +187,79 @@ impl PooledClient {
         }
         Ok(stmt)
     }
+
+    /// Resolve many SQL strings: cache hits first, then bounded pipelined
+    /// prepares for distinct misses on the same physical connection.
+    ///
+    /// `tokio-postgres` queues concurrent `prepare` futures on one `Client`,
+    /// so overlapping Parse/Describe round-trips without reordering results.
+    /// Bound keeps a large unique batch from flooding the backend. Does not
+    /// retry failures (caller owns idempotency / txn semantics).
+    pub async fn prepare_cached_many(
+        &mut self,
+        sqls: &[&str],
+    ) -> Result<Vec<Statement>, PoolError> {
+        use std::collections::HashMap;
+
+        /// Max concurrent prepare misses in flight on one connection.
+        const PREPARE_PIPELINE_BOUND: usize = 8;
+
+        let mut unique_order: Vec<&str> = Vec::with_capacity(sqls.len());
+        let mut seen: HashMap<&str, ()> = HashMap::with_capacity(sqls.len());
+        for sql in sqls {
+            if seen.insert(sql, ()).is_none() {
+                unique_order.push(sql);
+            }
+        }
+
+        let mut by_sql: HashMap<&str, Statement> = HashMap::with_capacity(unique_order.len());
+        let mut misses: Vec<&str> = Vec::new();
+        for sql in &unique_order {
+            if let Some(stmt) = self.stmts.get(sql) {
+                metrics::counter!("httpgres_stmt_cache_total", "result" => "hit").increment(1);
+                by_sql.insert(*sql, stmt);
+            } else {
+                misses.push(*sql);
+            }
+        }
+
+        let max = self.manager.config.max_cached_statements.max(1);
+        for chunk in misses.chunks(PREPARE_PIPELINE_BOUND) {
+            for _ in chunk {
+                metrics::counter!("httpgres_stmt_cache_total", "result" => "miss").increment(1);
+            }
+            // Borrow Client only for the pipelined prepares; release before
+            // mutating the statement LRU.
+            let prepared = {
+                let pg = self.client.as_ref().expect("client present");
+                let futs: Vec<_> = chunk.iter().map(|sql| pg.prepare(sql)).collect();
+                futures_util::future::join_all(futs).await
+            };
+            for (sql, result) in chunk.iter().zip(prepared) {
+                let stmt = result.map_err(PoolError::Postgres)?;
+                if self
+                    .stmts
+                    .insert((*sql).to_string(), stmt.clone(), max)
+                    .is_some()
+                {
+                    metrics::counter!("httpgres_stmt_cache_total", "result" => "evict")
+                        .increment(1);
+                }
+                by_sql.insert(*sql, stmt);
+            }
+        }
+
+        let mut out = Vec::with_capacity(sqls.len());
+        for sql in sqls {
+            out.push(
+                by_sql
+                    .get(sql)
+                    .cloned()
+                    .expect("every SQL prepared or cached"),
+            );
+        }
+        Ok(out)
+    }
 }
 
 impl Drop for PooledClient {
