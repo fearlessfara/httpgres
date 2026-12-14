@@ -2,54 +2,33 @@
 
 **Real measurements only — never fabricated.**
 
-Phase 0 baseline (frozen): [`performance-baseline.md`](performance-baseline.md) / [`performance-baseline.json`](performance-baseline.json).
+- Gateway: `http://127.0.0.1:8080`
+- Postgres: `127.0.0.1:5432`
+- PgBouncer: `127.0.0.1:0`
+- Default iterations/worker: `40`
+- Concurrency: `[1]`
+- Generated (unix): `unix:1797264620`
 
-## Phase log
-
-| Phase | Status | Notes |
-|------:|--------|-------|
-| 0 | recorded | `quick-baseline` release lab; see baseline docs |
-| 1 | landed | Single-pass Neon JSON + native envelope without row clone; core re-bench below |
-| 2 | landed | `query_raw` row stream → incremental encode; drain on size limit; Db errors preserved |
-| 3 | landed | Borrowed text params; Neon path skips retaining structured row Values |
-| 4–10 | pending | |
-
-## Phase 1 vs Phase 0 (core suite, measured)
-
-Lab same class as baseline (release gateway, Postgres 16.16 loopback). Suite `core`, concurrency 1, iterations 100.
-
-| Workload | Transport | Phase 0 p50 µs | Phase 1 p50 µs | Phase 0 QPS | Phase 1 QPS |
-|----------|-----------|---------------:|---------------:|------------:|------------:|
-| select_1 | httpgres_http1_neon | 88 | 87 | 6940 | 7256 |
-| select_1 | httpgres_native_v1 | 86 | 87 | 10712 | 10470 |
-| rows_100 | httpgres_http1_neon | 130 | 135 | 6668 | 6410 |
-| rows_100 | httpgres_native_v1 | 165 | 137 | 5777 | 6743 |
-| batch_10 | httpgres_http1_neon | 371 | 352 | 2336 | 2670 |
-| types_mixed | httpgres_http1_neon | 98 | 97 | 8440 | 8960 |
-
-Interpretation: small-query Neon latency is within noise. Native `/v1/query` on `rows_100` improved (~−17% p50, ~+17% QPS) by dropping row-clone + second JSON encode. Batch Neon QPS up ~14%.
-
-Machine-readable Phase 1 core run: kept under the agent run dir; full baseline JSON remains the Phase 0 snapshot above.
-
-## Phase 2 vs Phase 0 (core, c=1, measured)
-
-| Workload | Transport | Phase 0 p50 µs | Phase 2 p50 µs | Phase 0 QPS | Phase 2 QPS |
-|----------|-----------|---------------:|---------------:|------------:|------------:|
-| select_1 | httpgres_http1_neon | 88 | 86 | 6940 | 6447 |
-| select_1 | httpgres_native_v1 | 86 | 79 | 10712 | 11010 |
-| rows_100 | httpgres_http1_neon | 130 | 128 | 6668 | 7124 |
-| rows_100 | httpgres_native_v1 | 165 | 121 | 5777 | 7746 |
-| batch_10 | httpgres_http1_neon | 371 | 344 | 2336 | 2635 |
-| batch_10 | httpgres_native_v1 | 401 | 338 | 2282 | 2729 |
-
-Native `rows_100` ~−27% p50 / ~+34% QPS vs Phase 0 after Phases 1–2.
-
-## Phase 3 vs Phase 0 (Neon HTTP/1.1, c=1, measured)
-
-| Workload | Phase 0 p50 µs | Phase 3 p50 µs | Phase 0 QPS | Phase 3 QPS |
-|----------|---------------:|---------------:|------------:|------------:|
-| select_1 | 88 | 98 | 6940 | 5866 |
-| rows_100 | 130 | 122 | 6668 | 7762 |
-| batch_10 | 371 | 360 | 2336 | 2506 |
-
-`select_1` delta is within lab noise on this host; `rows_100` QPS ~+16% vs Phase 0.
+| Transport | Workload | Conc | p50 µs | p95 µs | p99 µs | p99.9 µs | QPS | Errors | RSS kB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| httpgres_http1_neon | select_1 | 1 | 114 | 207 | 3841 | 3841 | 4453.9 | 0 | 10228 |
+| httpgres_http1_neon | param_select | 1 | 104 | 171 | 247 | 247 | 8194.2 | 0 | 10252 |
+| httpgres_http1_neon | prep_cache_hit | 1 | 102 | 144 | 175 | 175 | 8900.3 | 0 | 10268 |
+| httpgres_http1_neon | prep_cache_miss | 1 | 125 | 183 | 199 | 199 | 7330.2 | 0 | 10300 |
+| httpgres_http1_neon | rows_10 | 1 | 109 | 178 | 351 | 351 | 7778.2 | 0 | 10332 |
+| httpgres_http1_neon | rows_100 | 1 | 135 | 170 | 188 | 188 | 6853.1 | 0 | 10352 |
+| httpgres_http1_neon | rows_1000 | 1 | 367 | 433 | 471 | 471 | 2556.0 | 0 | 10408 |
+| httpgres_http1_neon | wide_rows | 1 | 251 | 349 | 370 | 370 | 3482.8 | 0 | 10680 |
+| httpgres_http1_neon | json_jsonb | 1 | 99 | 144 | 254 | 254 | 8749.0 | 0 | 10680 |
+| httpgres_http1_neon | types_mixed | 1 | 109 | 171 | 317 | 317 | 8004.9 | 0 | 10680 |
+| httpgres_http1_neon | arrays | 1 | 95 | 144 | 191 | 191 | 8756.4 | 0 | 10680 |
+| httpgres_http1_neon | insert | 1 | 147 | 352 | 527 | 527 | 5290.8 | 0 | 10680 |
+| httpgres_http1_neon | update | 1 | 3854 | 4204 | 5819 | 5819 | 248.2 | 0 | 10680 |
+| httpgres_http1_neon | insert_returning | 1 | 116 | 397 | 613 | 613 | 5593.4 | 0 | 10680 |
+| httpgres_http1_neon | batch_5 | 1 | 226 | 355 | 362 | 362 | 3798.7 | 0 | 10676 |
+| httpgres_http1_neon | batch_10 | 1 | 339 | 404 | 492 | 492 | 2750.6 | 0 | 10700 |
+| httpgres_http1_neon | batch_50 | 1 | 1571 | 1739 | 1828 | 1828 | 610.5 | 0 | 10764 |
+| httpgres_http1_neon | mixed_rw | 1 | 12116 | 13350 | 14051 | 14051 | 79.4 | 0 | 10764 |
+| httpgres_http1_neon | multi_cred | 1 | 98 | 208 | 3645 | 3645 | 4766.2 | 0 | 10784 |
+| httpgres_http1_neon | response_limit_reject | 1 | 9153 | 11482 | 33097 | 33097 | 89.7 | 0 | 47616 |
+| httpgres_http1_neon | pool_saturation | 1 | 91 | 171 | 560 | 560 | 7807.5 | 0 | 47616 |

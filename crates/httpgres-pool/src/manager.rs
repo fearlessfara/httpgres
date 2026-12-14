@@ -10,6 +10,7 @@ use tokio_postgres::{Client, Config, NoTls, Statement};
 use tracing::{debug, warn};
 
 use crate::budget::{BudgetPermit, ConnectionBudget};
+use crate::stmt_cache::StmtLru;
 use crate::tls::UpstreamTls;
 
 #[derive(Debug, Clone)]
@@ -93,7 +94,7 @@ struct IdleConn {
     created_at: Instant,
     last_used: Instant,
     /// Prepared statements survive light recycle (no DISCARD ALL).
-    stmts: HashMap<String, Statement>,
+    stmts: StmtLru,
     /// Held for the full physical lifetime of this connection (including idle).
     pool_permit: OwnedSemaphorePermit,
     global: BudgetPermit,
@@ -125,7 +126,7 @@ pub struct PooledClient {
     manager: Arc<PoolManagerInner>,
     pool_permit: Option<OwnedSemaphorePermit>,
     global: Option<BudgetPermit>,
-    stmts: HashMap<String, Statement>,
+    stmts: StmtLru,
     /// When true, recycle must DISCARD ALL (session state may be dirty).
     session_dirty: bool,
 }
@@ -149,23 +150,28 @@ impl PooledClient {
         self.session_dirty
     }
 
-    /// Prepare with a per-connection cache (survives light recycle).
+    /// Prepare with a per-connection LRU cache (survives light recycle).
     pub async fn prepare_cached(&mut self, sql: &str) -> Result<Statement, PoolError> {
         if let Some(stmt) = self.stmts.get(sql) {
             metrics::counter!("httpgres_stmt_cache_total", "result" => "hit").increment(1);
-            return Ok(stmt.clone());
+            return Ok(stmt);
         }
         metrics::counter!("httpgres_stmt_cache_total", "result" => "miss").increment(1);
         let max = self.manager.config.max_cached_statements.max(1);
-        if self.stmts.len() >= max {
-            self.stmts.clear();
-        }
         let stmt = self
             .client()
             .prepare(sql)
             .await
             .map_err(PoolError::Postgres)?;
-        self.stmts.insert(sql.to_string(), stmt.clone());
+        if self
+            .stmts
+            .insert(sql.to_string(), stmt.clone(), max)
+            .is_some()
+        {
+            // Evicted handle is dropped; server-side prepare is cleared on
+            // DISCARD ALL / connection close (bounded by max_cached_statements).
+            metrics::counter!("httpgres_stmt_cache_total", "result" => "evict").increment(1);
+        }
         Ok(stmt)
     }
 }
@@ -346,7 +352,7 @@ impl PoolManager {
                     manager: Arc::clone(&self.inner),
                     pool_permit: Some(pool_permit),
                     global: Some(global),
-                    stmts: HashMap::new(),
+                    stmts: StmtLru::new(),
                     session_dirty: false,
                 }))
             }
@@ -399,7 +405,7 @@ impl PoolManager {
                         client,
                         created_at: Instant::now(),
                         last_used: Instant::now(),
-                        stmts: HashMap::new(),
+                        stmts: StmtLru::new(),
                         pool_permit,
                         global,
                     },
@@ -454,7 +460,7 @@ impl PoolManager {
                 client,
                 created_at: Instant::now(),
                 last_used: Instant::now(),
-                stmts: HashMap::new(),
+                        stmts: StmtLru::new(),
                 pool_permit,
                 global,
             },
@@ -524,7 +530,7 @@ impl PoolManager {
                                 client,
                                 created_at: Instant::now(),
                                 last_used: Instant::now(),
-                                stmts: HashMap::new(),
+                                stmts: StmtLru::new(),
                                 pool_permit,
                                 global,
                             },
@@ -652,7 +658,7 @@ impl PoolManagerInner {
         created_at: Instant,
         pool_permit: OwnedSemaphorePermit,
         global: BudgetPermit,
-        mut stmts: HashMap<String, Statement>,
+        mut stmts: StmtLru,
         dirty: bool,
     ) {
         if client.is_closed() {

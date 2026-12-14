@@ -10,6 +10,7 @@ mod manager;
 mod params;
 mod row;
 mod session;
+mod stmt_cache;
 mod tls;
 
 pub use budget::{BudgetPermit, ConnectionBudget};

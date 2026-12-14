@@ -96,13 +96,19 @@ echo "==> running suite=${SUITE} concurrency=${CONCURRENCY}"
   --json-out "$JSON_OUT" \
   --md-out "$MD_OUT"
 
-# Promote into docs/ for the Phase 0 commit (caller may choose not to overwrite).
-cp "$JSON_OUT" "$OUT_DIR/performance-baseline.json"
-cp "$MD_OUT" "$OUT_DIR/performance-baseline.md"
-# Seed results doc from the same run until later phases append.
-cp "$MD_OUT" "$OUT_DIR/performance-results.md"
+# Promote machine-readable outputs. Never overwrite a frozen Phase 0 baseline
+# unless HTTPGRES_PERF_WRITE_BASELINE=1 is set explicitly.
+if [[ "${HTTPGRES_PERF_WRITE_BASELINE:-0}" == "1" ]]; then
+  cp "$JSON_OUT" "$OUT_DIR/performance-baseline.json"
+  cp "$MD_OUT" "$OUT_DIR/performance-baseline.md"
+  cp "$RUN_DIR/host.txt" "$OUT_DIR/performance-host.txt"
+  echo "==> wrote Phase 0 baseline docs (HTTPGRES_PERF_WRITE_BASELINE=1)"
+fi
 cp "$JSON_OUT" "$OUT_DIR/performance-results.json"
+# Markdown narrative in docs/performance-results.md is hand-maintained; keep
+# the raw harness table alongside the run dir.
+cp "$MD_OUT" "$RUN_DIR/performance-results-table.md"
 
 echo "==> results"
 echo "  run dir: $RUN_DIR"
-echo "  docs: $OUT_DIR/performance-baseline.{json,md}"
+echo "  docs JSON: $OUT_DIR/performance-results.json"
