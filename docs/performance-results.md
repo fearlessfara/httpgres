@@ -2,33 +2,78 @@
 
 **Real measurements only — never fabricated.**
 
-- Gateway: `http://127.0.0.1:8080`
-- Postgres: `127.0.0.1:5432`
-- PgBouncer: `127.0.0.1:0`
-- Default iterations/worker: `40`
-- Concurrency: `[1]`
-- Generated (unix): `unix:1797264620`
+Phase 0 baseline (frozen): [`performance-baseline.md`](performance-baseline.md) / [`performance-baseline.json`](performance-baseline.json).
 
-| Transport | Workload | Conc | p50 µs | p95 µs | p99 µs | p99.9 µs | QPS | Errors | RSS kB |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| httpgres_http1_neon | select_1 | 1 | 114 | 207 | 3841 | 3841 | 4453.9 | 0 | 10228 |
-| httpgres_http1_neon | param_select | 1 | 104 | 171 | 247 | 247 | 8194.2 | 0 | 10252 |
-| httpgres_http1_neon | prep_cache_hit | 1 | 102 | 144 | 175 | 175 | 8900.3 | 0 | 10268 |
-| httpgres_http1_neon | prep_cache_miss | 1 | 125 | 183 | 199 | 199 | 7330.2 | 0 | 10300 |
-| httpgres_http1_neon | rows_10 | 1 | 109 | 178 | 351 | 351 | 7778.2 | 0 | 10332 |
-| httpgres_http1_neon | rows_100 | 1 | 135 | 170 | 188 | 188 | 6853.1 | 0 | 10352 |
-| httpgres_http1_neon | rows_1000 | 1 | 367 | 433 | 471 | 471 | 2556.0 | 0 | 10408 |
-| httpgres_http1_neon | wide_rows | 1 | 251 | 349 | 370 | 370 | 3482.8 | 0 | 10680 |
-| httpgres_http1_neon | json_jsonb | 1 | 99 | 144 | 254 | 254 | 8749.0 | 0 | 10680 |
-| httpgres_http1_neon | types_mixed | 1 | 109 | 171 | 317 | 317 | 8004.9 | 0 | 10680 |
-| httpgres_http1_neon | arrays | 1 | 95 | 144 | 191 | 191 | 8756.4 | 0 | 10680 |
-| httpgres_http1_neon | insert | 1 | 147 | 352 | 527 | 527 | 5290.8 | 0 | 10680 |
-| httpgres_http1_neon | update | 1 | 3854 | 4204 | 5819 | 5819 | 248.2 | 0 | 10680 |
-| httpgres_http1_neon | insert_returning | 1 | 116 | 397 | 613 | 613 | 5593.4 | 0 | 10680 |
-| httpgres_http1_neon | batch_5 | 1 | 226 | 355 | 362 | 362 | 3798.7 | 0 | 10676 |
-| httpgres_http1_neon | batch_10 | 1 | 339 | 404 | 492 | 492 | 2750.6 | 0 | 10700 |
-| httpgres_http1_neon | batch_50 | 1 | 1571 | 1739 | 1828 | 1828 | 610.5 | 0 | 10764 |
-| httpgres_http1_neon | mixed_rw | 1 | 12116 | 13350 | 14051 | 14051 | 79.4 | 0 | 10764 |
-| httpgres_http1_neon | multi_cred | 1 | 98 | 208 | 3645 | 3645 | 4766.2 | 0 | 10784 |
-| httpgres_http1_neon | response_limit_reject | 1 | 9153 | 11482 | 33097 | 33097 | 89.7 | 0 | 47616 |
-| httpgres_http1_neon | pool_saturation | 1 | 91 | 171 | 560 | 560 | 7807.5 | 0 | 47616 |
+## Phase log
+
+| Phase | Status | Notes |
+|------:|--------|-------|
+| 0 | recorded | `quick-baseline` release lab; see baseline docs |
+| 1 | landed | Single-pass Neon JSON + native envelope without row clone |
+| 2 | landed | `query_raw` row stream → incremental encode; drain on size limit |
+| 3 | landed | Borrowed text params; Neon path skips retaining structured row Values |
+| 4 | landed | Skip recycle `ROLLBACK` when checkout left no open txn; `light_skip_rollback` metric |
+| 5 | landed | Per-connection LRU stmt cache (evict-one) + `result=evict` metric |
+| 6 | landed | Batch prepare dedupe (unique SQL once); batch marks/clears needs_rollback |
+| 7 | landed | Hot-path ints/floats via `itoa` + `serde_json::Number` (no `json!`) |
+| 8 | landed | WS tcp→ws uses `Bytes::copy_from_slice` (no `to_vec`) |
+| 9 | landed | SDK keep-alive: Rust reqwest pool, Python httpx Limits, TS static headers |
+| 10 | landed | Release profile: `lto=thin`, `codegen-units=1`, `opt-level=3` |
+
+## Cumulative vs Phase 0 (core suite, c=1, measured)
+
+Lab: release gateway (thin LTO), Postgres 16.16 loopback. Suite `core`, iterations 100, transports Neon HTTP/1.1 + native v1. Run dir `/tmp/httpgres-perf/20261214T161337Z`.
+
+### Neon HTTP/1.1
+
+| Workload | Phase 0 p50 µs | Final p50 µs | Δ p50 | Phase 0 QPS | Final QPS | Δ QPS |
+|----------|---------------:|-------------:|------:|------------:|----------:|------:|
+| select_1 | 88 | 71 | −19% | 6940 | 12701 | +83% |
+| param_select | 90 | 70 | −22% | 8853 | 13292 | +50% |
+| prep_cache_hit | 101 | 74 | −27% | 7957 | 8885 | +12% |
+| rows_100 | 130 | 97 | −25% | 6668 | 10083 | +51% |
+| batch_10 | 371 | 338 | −9% | 2336 | 2849 | +22% |
+| types_mixed | 98 | 75 | −24% | 8440 | 12459 | +48% |
+
+### Native `/v1/query`
+
+| Workload | Phase 0 p50 µs | Final p50 µs | Phase 0 QPS | Final QPS |
+|----------|---------------:|-------------:|------------:|----------:|
+| select_1 | 86 | 70 | 10712 | 13447 |
+| rows_100 | 165 | 104 | 5777 | 9425 |
+| batch_10 | 401 | 346 | 2282 | 2635 |
+
+Soft objectives (not guarantees): small-query QPS +25–50% met on Neon `select_1` / `param_select` / `rows_100`; batch QPS +22% (below +30–60% soft target on this lab). CPU/alloc/RSS tooling deltas not separately instrumented in this run — latency/QPS above are from the harness with `HTTPGRES_BENCH_GATEWAY_PID` set.
+
+## Earlier phase snapshots
+
+### Phase 1 vs Phase 0 (core, measured)
+
+| Workload | Transport | Phase 0 p50 µs | Phase 1 p50 µs | Phase 0 QPS | Phase 1 QPS |
+|----------|-----------|---------------:|---------------:|------------:|------------:|
+| select_1 | httpgres_http1_neon | 88 | 87 | 6940 | 7256 |
+| rows_100 | httpgres_native_v1 | 165 | 137 | 5777 | 6743 |
+| batch_10 | httpgres_http1_neon | 371 | 352 | 2336 | 2670 |
+
+### Phase 2 vs Phase 0 (core, c=1)
+
+| Workload | Transport | Phase 0 p50 µs | Phase 2 p50 µs | Phase 0 QPS | Phase 2 QPS |
+|----------|-----------|---------------:|---------------:|------------:|------------:|
+| rows_100 | httpgres_native_v1 | 165 | 121 | 5777 | 7746 |
+| batch_10 | httpgres_native_v1 | 401 | 338 | 2282 | 2729 |
+
+### Phase 3 vs Phase 0 (Neon, c=1)
+
+| Workload | Phase 0 p50 µs | Phase 3 p50 µs | Phase 0 QPS | Phase 3 QPS |
+|----------|---------------:|---------------:|------------:|------------:|
+| rows_100 | 130 | 122 | 6668 | 7762 |
+| batch_10 | 371 | 360 | 2336 | 2506 |
+
+### Phase 5 vs Phase 0 (Neon, c=1)
+
+| Workload | Phase 0 p50 µs | Phase 5 p50 µs | Phase 0 QPS | Phase 5 QPS |
+|----------|---------------:|---------------:|------------:|------------:|
+| prep_cache_hit | 101 | 102 | 7957 | 8900 |
+| prep_cache_miss | 120 | 125 | 7139 | 7330 |
+
+`run-baseline.sh` no longer overwrites frozen Phase 0 baseline docs unless `HTTPGRES_PERF_WRITE_BASELINE=1`.

@@ -20,13 +20,13 @@ Preserve HTTP/WS APIs, Neon + native + SDK compatibility, auth/credential isolat
 | 1 | Single-pass response serialisation — **done** (see results) |
 | 2 | Incremental PostgreSQL row processing — **done** |
 | 3 | Eliminate unnecessary allocations and copies — **done** |
-| 4 | Connection pool optimisation |
+| 4 | Connection pool optimisation — **done** (skip clean-path ROLLBACK) |
 | 5 | Bounded per-connection LRU statement cache — **done** |
-| 6 | Batch execution and pipelining |
-| 7 | Type conversion hot paths |
-| 8 | WebSocket bridge buffering |
-| 9 | SDK performance (Rust / TS / Python) |
-| 10 | Build/runtime (LTO, allocator, Tokio, PGO where practical) |
+| 6 | Batch execution and pipelining — **done** (prepare dedupe) |
+| 7 | Type conversion hot paths — **done** (`itoa` / `Number`) |
+| 8 | WebSocket bridge buffering — **done** (`Bytes` frames) |
+| 9 | SDK performance (Rust / TS / Python) — **done** (keep-alive) |
+| 10 | Build/runtime — **done** (thin LTO + `codegen-units=1`) |
 
 After each phase: run tests + benches, compare to Phase 0, record CPU/mem/latency, revert worthless changes.
 
