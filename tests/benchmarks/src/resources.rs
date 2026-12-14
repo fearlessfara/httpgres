@@ -79,29 +79,26 @@ fn read_cpu_centis_ps(pid: u32) -> Option<u64> {
 }
 
 fn parse_ps_cputime_centis(s: &str) -> Option<u64> {
-    // Forms: SS, MM:SS, HH:MM:SS, DD-HH:MM:SS (seconds are integers on Darwin).
+    // Forms: SS[.ff], MM:SS[.ff], HH:MM:SS[.ff], DD-HH:MM:SS[.ff]
+    // Darwin `ps -o time=` uses fractional seconds (e.g. `0:00.23`).
     let (days, rest) = if let Some((d, r)) = s.split_once('-') {
         (d.parse::<u64>().ok()?, r)
     } else {
         (0u64, s)
     };
     let parts: Vec<&str> = rest.split(':').collect();
-    let (h, m, sec) = match parts.as_slice() {
-        [ss] => (0, 0, ss.parse::<u64>().ok()?),
-        [mm, ss] => (0, mm.parse::<u64>().ok()?, ss.parse::<u64>().ok()?),
-        [hh, mm, ss] => (
-            hh.parse::<u64>().ok()?,
-            mm.parse::<u64>().ok()?,
-            ss.parse::<u64>().ok()?,
-        ),
+    let (h, m, sec_s) = match parts.as_slice() {
+        [ss] => (0u64, 0u64, *ss),
+        [mm, ss] => (0u64, mm.parse::<u64>().ok()?, *ss),
+        [hh, mm, ss] => (hh.parse::<u64>().ok()?, mm.parse::<u64>().ok()?, *ss),
         _ => return None,
     };
-    let total_secs = days
-        .saturating_mul(86_400)
-        .saturating_add(h.saturating_mul(3_600))
-        .saturating_add(m.saturating_mul(60))
-        .saturating_add(sec);
-    Some(total_secs.saturating_mul(100))
+    let sec_f: f64 = sec_s.parse().ok()?;
+    let total_secs = days as f64 * 86_400.0 + h as f64 * 3_600.0 + m as f64 * 60.0 + sec_f;
+    if !total_secs.is_finite() || total_secs < 0.0 {
+        return None;
+    }
+    Some((total_secs * 100.0).round() as u64)
 }
 
 pub fn sample_gateway(pid: Option<u32>) -> Option<ResourceSample> {
@@ -176,5 +173,7 @@ mod tests {
         assert_eq!(parse_ps_cputime_centis("1:02"), Some(6200));
         assert_eq!(parse_ps_cputime_centis("1:01:02"), Some(366_200));
         assert_eq!(parse_ps_cputime_centis("1-00:00:01"), Some(8_640_100));
+        assert_eq!(parse_ps_cputime_centis("0:00.23"), Some(23));
+        assert_eq!(parse_ps_cputime_centis("1:02.50"), Some(6250));
     }
 }

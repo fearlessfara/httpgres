@@ -1,0 +1,35 @@
+106:stats_percentile/1000   time:   [280.23 ns 280.26 ns 280.39 ns]
+110:stats_percentile/10000  time:   [2.6753 µs 2.6772 µs 2.6777 µs]
+114:stats_percentile/100000 time:   [26.719 µs 26.855 µs 27.401 µs]
+117:Benchmarking ws_buffer_copy/to_vec/4096
+118:Benchmarking ws_buffer_copy/to_vec/4096: Analyzing
+120:                        time:   [60.183 ns 60.291 ns 60.720 ns]
+122:Benchmarking ws_buffer_copy/bytes_copy/4096
+123:Benchmarking ws_buffer_copy/bytes_copy/4096: Analyzing
+125:                        time:   [57.430 ns 58.574 ns 58.860 ns]
+127:Benchmarking ws_buffer_copy/to_vec/16384
+128:Benchmarking ws_buffer_copy/to_vec/16384: Analyzing
+130:                        time:   [239.08 ns 239.20 ns 239.68 ns]
+132:Benchmarking ws_buffer_copy/bytes_copy/16384
+133:Benchmarking ws_buffer_copy/bytes_copy/16384: Analyzing
+135:                        time:   [293.50 ns 295.57 ns 303.85 ns]
+137:Benchmarking ws_buffer_copy/to_vec/65536
+138:Benchmarking ws_buffer_copy/to_vec/65536: Analyzing
+140:                        time:   [1.1206 µs 1.1227 µs 1.1232 µs]
+142:Benchmarking ws_buffer_copy/bytes_copy/65536
+143:Benchmarking ws_buffer_copy/bytes_copy/65536: Analyzing
+145:                        time:   [1.0928 µs 1.0992 µs 1.1249 µs]
+147:Benchmarking ws_buffer_copy/to_vec/262144
+148:Benchmarking ws_buffer_copy/to_vec/262144: Analyzing
+150:                        time:   [4.0900 µs 4.0953 µs 4.1166 µs]
+152:Benchmarking ws_buffer_copy/bytes_copy/262144
+153:Benchmarking ws_buffer_copy/bytes_copy/262144: Analyzing
+155:                        time:   [4.0850 µs 4.1218 µs 4.1310 µs]
+158:Benchmarking json_int_encode/itoa_i64
+159:Benchmarking json_int_encode/itoa_i64: Analyzing
+160:json_int_encode/itoa_i64
+161:                        time:   [4.0272 ns 4.0668 ns 4.2252 ns]
+162:Benchmarking json_int_encode/format_i64
+163:Benchmarking json_int_encode/format_i64: Analyzing
+164:json_int_encode/format_i64
+165:                        time:   [33.916 ns 34.228 ns 34.306 ns]

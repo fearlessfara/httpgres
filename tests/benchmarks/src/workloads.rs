@@ -42,7 +42,7 @@ impl Workload {
 
     pub fn iterations_for(&self, default: u32) -> u32 {
         if self.heavy {
-            default.min(20).max(5)
+            default.clamp(5, 20)
         } else {
             default
         }
@@ -473,8 +473,8 @@ pub fn suite_workloads(suite: &str) -> anyhow::Result<Vec<Workload>> {
             "types_mixed",
             "pool_saturation",
         ]),
-        other => anyhow::bail!(
-            "unknown suite: {other} (smoke|core|quick-baseline|extended|baseline)"
-        ),
+        other => {
+            anyhow::bail!("unknown suite: {other} (smoke|core|quick-baseline|extended|baseline)")
+        }
     }
 }

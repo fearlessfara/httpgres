@@ -2,6 +2,8 @@
 
 **Real measurements only — never fabricated.** This baseline was captured **before** Phases 1–10 production-code changes on branch work for v0.6.
 
+**Frozen:** later gap-fill runs (extended concurrency / macOS lab) update [`performance-results.md`](performance-results.md) only — they do **not** rewrite this Phase 0 baseline.
+
 Machine-readable twin: [`performance-baseline.json`](performance-baseline.json).  
 Host fingerprint: [`performance-host.txt`](performance-host.txt).  
 How to reproduce: [`performance.md`](performance.md) / `scripts/perf/run-baseline.sh`.

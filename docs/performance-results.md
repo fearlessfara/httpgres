@@ -2,48 +2,108 @@
 
 **Real measurements only — never fabricated.**
 
-Phase 0 baseline (frozen): [`performance-baseline.md`](performance-baseline.md) / [`performance-baseline.json`](performance-baseline.json).
+Phase 0 baseline (frozen; **not re-baselined** by gap-fill work): [`performance-baseline.md`](performance-baseline.md) / [`performance-baseline.json`](performance-baseline.json).
+
+Machine-readable twin for the latest gap-fill extended matrix: [`performance-results.json`](performance-results.json). Raw companions: [`perf-runs/`](perf-runs/).
 
 ## Phase log
 
 | Phase | Status | Notes |
 |------:|--------|-------|
-| 0 | recorded | `quick-baseline` release lab; see baseline docs |
+| 0 | recorded + gap-fill | Frozen Linux `quick-baseline` c≤64; macOS ARM64 **extended** suite c=1…256 incl. `rows_10000` / `batch_100` |
 | 1 | landed | Single-pass Neon JSON + native envelope without row clone |
 | 2 | landed | `query_raw` row stream → incremental encode; drain on size limit |
 | 3 | landed | Borrowed text params; Neon path skips retaining structured row Values |
-| 4 | landed | Skip recycle `ROLLBACK` when checkout left no open txn; `light_skip_rollback` metric |
+| 4 | landed | Skip recycle `ROLLBACK` when clean; **advisory-lock dirty** + isolation tests |
 | 5 | landed | Per-connection LRU stmt cache (evict-one) + `result=evict` metric |
-| 6 | landed | Batch prepare dedupe (unique SQL once); batch marks/clears needs_rollback |
-| 7 | landed | Hot-path ints/floats via `itoa` + `serde_json::Number` (no `json!`) |
-| 8 | landed | WS tcp→ws uses `Bytes::copy_from_slice` (no `to_vec`) |
-| 9 | landed | SDK keep-alive: Rust reqwest pool, Python httpx Limits, TS static headers |
-| 10 | landed | Release profile: `lto=thin`, `codegen-units=1`, `opt-level=3` |
+| 6 | landed | Batch prepare dedupe + **bounded pipelined prepare misses** (bound=8) |
+| 7 | landed | Hot-path ints/floats via `itoa` + `serde_json::Number` |
+| 8 | landed | WS/gateway + bridge `Bytes::copy_from_slice`; Criterion buffer-size benches |
+| 9 | landed | SDK keep-alive + cold/warm benches (Rust/TS/Python) |
+| 10 | landed | thin LTO kept; mimalloc/jemalloc/PGO evaluated — **not** defaulted |
 
-## Cumulative vs Phase 0 (core suite, c=1, measured)
+## Gap-fill lab (macOS ARM64, Dec 2026 Europe/London)
 
-Lab: release gateway (thin LTO), Postgres 16.16 loopback. Suite `core`, iterations 100, transports Neon HTTP/1.1 + native v1. Run dir `/tmp/httpgres-perf/20261214T161337Z`.
+| Item | Value |
+|------|-------|
+| Host | Darwin 27.2.0, Apple M3, 8 CPU, 16 GiB RAM |
+| rustc | 1.100.1 |
+| PostgreSQL | 16.16 (Docker `postgres:16`), loopback |
+| Gateway | `target/release/httpgres`, `--trusted-local` |
+| Suite | `extended`, iterations 40, concurrency **1,4,16,32,64,128,256** |
+| Transports | `direct_postgres`, `httpgres_http1_neon`, `httpgres_native_v1` |
+| PgBouncer | **skipped** (`HTTPGRES_BENCH_PGBOUNCER_PORT=0`) |
+| Run dir | `/tmp/httpgres-perf/extended-gaps` → docs JSON + [`perf-runs/extended-gaps-table.md`](perf-runs/extended-gaps-table.md) |
+| Result rows | **192** (3 skipped: batch on direct PG) |
 
-### Neon HTTP/1.1
+Timezone: captured afternoon **14 Dec 2026 Europe/London** (UTC same day).
 
-| Workload | Phase 0 p50 µs | Final p50 µs | Δ p50 | Phase 0 QPS | Final QPS | Δ QPS |
-|----------|---------------:|-------------:|------:|------------:|----------:|------:|
-| select_1 | 88 | 71 | −19% | 6940 | 12701 | +83% |
-| param_select | 90 | 70 | −22% | 8853 | 13292 | +50% |
-| prep_cache_hit | 101 | 74 | −27% | 7957 | 8885 | +12% |
-| rows_100 | 130 | 97 | −25% | 6668 | 10083 | +51% |
-| batch_10 | 371 | 338 | −9% | 2336 | 2849 | +22% |
-| types_mixed | 98 | 75 | −24% | 8440 | 12459 | +48% |
+### Extended matrix headlines (measured)
 
-### Native `/v1/query`
+| Transport | Workload | Conc | p50 µs | QPS | peak RSS kB |
+|-----------|----------|-----:|-------:|----:|------------:|
+| httpgres_http1_neon | select_1 | 1 | 153 | 6067.5 | 9600 |
+| httpgres_http1_neon | select_1 | 128 | 833 | 20693.8 | 14832 |
+| httpgres_http1_neon | select_1 | 256 | 910 | 18411.3 | 18816 |
+| httpgres_native_v1 | select_1 | 1 | 144 | 6589.8 | 18864 |
+| httpgres_http1_neon | rows_10000 | 1 | 1418 | 666.5 | 25968 |
+| httpgres_http1_neon | batch_100 | 1 | 11727 | 81.1 | 98528 |
+| httpgres_native_v1 | batch_100 | 1 | 10857 | 87.0 | 18176 |
+| httpgres_http1_neon | batch_10 | 1 | 1193 | 809.5 | 97344 |
 
-| Workload | Phase 0 p50 µs | Final p50 µs | Phase 0 QPS | Final QPS |
-|----------|---------------:|-------------:|------------:|----------:|
-| select_1 | 86 | 70 | 10712 | 13447 |
-| rows_100 | 165 | 104 | 5777 | 9425 |
-| batch_10 | 401 | 346 | 2282 | 2635 |
+Full table: [`perf-runs/extended-gaps-table.md`](perf-runs/extended-gaps-table.md). Errors appear at high concurrency when pool/backend limits are hit (expected under `pool_saturation` / c≥64 on this lab).
 
-Soft objectives (not guarantees): small-query QPS +25–50% met on Neon `select_1` / `param_select` / `rows_100`; batch QPS +22% (below +30–60% soft target on this lab). CPU/alloc/RSS tooling deltas not separately instrumented in this run — latency/QPS above are from the harness with `HTTPGRES_BENCH_GATEWAY_PID` set.
+### Core suite CPU / RSS sampling (same lab, c=1, 100 iters)
+
+macOS `ps` CPU units are **centiseconds** (coarse on short windows). Absolute QPS on this interactive Mac run is lower than the extended matrix pass (thermal/load) — do not mix into Phase 0 Linux deltas.
+
+| Transport | Workload | p50 µs | QPS | peak RSS kB | CPUΔ (cs) | CPU/req |
+|-----------|----------|-------:|----:|------------:|----------:|--------:|
+| httpgres_http1_neon | select_1 | 356 | 2705 | 13552 | 1 | 0.01 |
+| httpgres_native_v1 | select_1 | 201 | 4843 | 13648 | 1 | 0.01 |
+| httpgres_http1_neon | batch_10 | 1182 | 835 | 14032 | 1 | 0.01 |
+| httpgres_native_v1 | batch_10 | 1188 | 829 | 14112 | 2 | 0.02 |
+
+Source: [`perf-runs/core-gaps.json`](perf-runs/core-gaps.json).
+
+### Criterion hot-path micros (Apple M3, `--quick`)
+
+| Bench | time (approx) |
+|-------|---------------|
+| `ws_buffer_copy/bytes_copy/65536` | ~1.10 µs |
+| `ws_buffer_copy/to_vec/65536` | ~1.12 µs |
+| `json_int_encode/itoa_i64` | ~4.1 ns |
+| `json_int_encode/format_i64` | ~34 ns |
+
+Excerpt: [`perf-runs/criterion-hot-path.txt`](perf-runs/criterion-hot-path.txt). Flamegraphs / heaptrack / DHAT: **skipped** on this lab ([`perf-runs/alloc-profile.md`](perf-runs/alloc-profile.md)).
+
+### Phase 9 — SDK cold vs warm
+
+| SDK | Cold | Warm p50 | Notes |
+|-----|------|----------|-------|
+| rust_official_client | 12324 µs first query | 477 µs | qps≈1988 |
+| typescript_fetch | 39.0 ms first / 1.46 ms cold p50 | 0.56 ms | 80 warm samples |
+| python_urllib | 4.18 ms first / 0.71 ms cold p50 | 0.54 ms | reused opener |
+
+Source: [`perf-runs/sdk-cold-warm.md`](perf-runs/sdk-cold-warm.md).
+
+### Phase 10 — allocator / PGO decisions
+
+Single-run Neon `select_1` c=1 A/B ([`perf-runs/allocator-compare.md`](perf-runs/allocator-compare.md)):
+
+| Variant | p50 µs | QPS | peak RSS kB |
+|---------|-------:|----:|------------:|
+| default (system) | 250 | 2862.9 | 10880 |
+| mimalloc | 229 | 3831.2 | 12320 |
+| jemalloc | 212 | 4055.5 | 13488 |
+
+**Decision:** keep the **system allocator** as default. Alternate allocators are optional features (`mimalloc` / `jemalloc`) for further labs; one noisy smoke is not a portable win (RSS rose; numbers vary heavily vs other runs on this host).
+
+**PGO:** skipped — `llvm-profdata` / rustup `llvm-tools` not installed ([`perf-runs/pgo-eval.txt`](perf-runs/pgo-eval.txt)). Default release profile remains `lto=thin`, `codegen-units=1`, `opt-level=3`. No `target-cpu=native`.
+
+## Cumulative vs Phase 0 (prior Linux lab, unchanged)
+
+Earlier v0.6 merge (Linux cloud lab) still stands for Phase 0→final deltas. Headline Neon HTTP/1.1 c=1: `select_1` 88→71 µs / 6940→12701 QPS — see previous section in git history / PR #19. Gap-fill work above is a **different host**; do not compute “% vs Phase 0” by mixing macOS and Linux rows.
 
 ## Earlier phase snapshots
 

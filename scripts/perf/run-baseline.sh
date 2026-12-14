@@ -49,7 +49,8 @@ elif command -v docker >/dev/null 2>&1; then
 fi
 if [[ "$pg_ok" != "1" ]]; then
   # Last resort: TCP accept on the port (does not validate credentials).
-  if python3 - "$PG_HOST" "$PG_PORT" <<'PY'
+  PYTHON="${PYTHON:-/usr/bin/python3}"
+  if "$PYTHON" - "$PG_HOST" "$PG_PORT" <<'PY'
 import socket, sys
 host, port = sys.argv[1], int(sys.argv[2])
 s = socket.create_connection((host, port), timeout=3)

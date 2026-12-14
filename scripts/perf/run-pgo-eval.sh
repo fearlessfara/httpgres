@@ -101,7 +101,8 @@ measure() {
 measure base "$RUN_DIR/httpgres-base" 18091
 measure pgo "$RUN_DIR/httpgres-pgo" 18092
 
-python3 - "$RUN_DIR" "$OUT" <<'PY'
+PYTHON="${PYTHON:-/usr/bin/python3}"
+"$PYTHON" - "$RUN_DIR" "$OUT" <<'PY'
 import json, pathlib, sys
 run, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 lines = ["", "| Variant | p50 µs | QPS |", "|---|---:|---:|"]

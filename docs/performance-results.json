@@ -1,229 +1,2918 @@
 {
   "config": {
     "concurrency": [
-      1
+      1,
+      4,
+      16,
+      32,
+      64,
+      128,
+      256
     ],
     "gateway": "http://127.0.0.1:8080",
-    "iterations_per_worker_default": 100,
+    "iterations_per_worker_default": 40,
     "pg": "127.0.0.1:5432",
     "pgbouncer": "127.0.0.1:0",
-    "suite": "core",
+    "suite": "extended",
     "workloads": [
       "select_1",
       "param_select",
       "prep_cache_hit",
+      "prep_cache_miss",
       "rows_100",
+      "rows_1000",
+      "rows_10000",
       "batch_10",
-      "types_mixed"
+      "batch_50",
+      "batch_100",
+      "types_mixed",
+      "pool_saturation"
     ]
   },
-  "generated_at_utc": "unix:1797264923",
+  "generated_at_utc": "unix:1797267223",
   "host": {
-    "arch": "x86_64",
-    "cpus": 4,
-    "os": "linux"
+    "arch": "aarch64",
+    "cpus": 8,
+    "os": "macos"
   },
   "results": [
     {
       "concurrency": 1,
       "errors": 0,
       "expect_error": false,
-      "first_query_us": 5442,
-      "init_time_us": 0,
-      "iterations_per_worker": 100,
+      "first_query_us": 1616,
+      "init_time_us": 7742,
+      "iterations_per_worker": 40,
       "notes": [
-        "reqwest http1_only → POST /sql (Neon-compatible)"
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
       ],
-      "qps": 12701.10291297255,
+      "qps": 1572.3270440251572,
       "resources": {
-        "gateway_cpu_jiffies": 1,
-        "gateway_rss_kb": 9320
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 7680,
+        "peak_rss_kb": 7680
       },
-      "transport": "httpgres_http1_neon",
-      "wall_secs": 0.007873332,
+      "transport": "direct_postgres",
+      "wall_secs": 0.02544,
       "warm": {
-        "max_us": 174,
-        "mean_us": 74,
-        "min_us": 66,
-        "p50_us": 71,
-        "p95_us": 86,
-        "p999_us": 174,
-        "p99_us": 147,
-        "samples": 100
+        "max_us": 970,
+        "mean_us": 492,
+        "min_us": 389,
+        "p50_us": 469,
+        "p95_us": 650,
+        "p999_us": 970,
+        "p99_us": 970,
+        "samples": 40
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 732,
+      "init_time_us": 4228,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 6226.468327706811,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 7680,
+        "peak_rss_kb": 7680
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.02569675,
+      "warm": {
+        "max_us": 731,
+        "mean_us": 474,
+        "min_us": 328,
+        "p50_us": 468,
+        "p95_us": 589,
+        "p999_us": 731,
+        "p99_us": 639,
+        "samples": 160
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 531,
+      "init_time_us": 3233,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 14792.871028839325,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 7680,
+        "peak_rss_kb": 7680
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.043264083,
+      "warm": {
+        "max_us": 1434,
+        "mean_us": 822,
+        "min_us": 416,
+        "p50_us": 820,
+        "p95_us": 1026,
+        "p999_us": 1431,
+        "p99_us": 1269,
+        "samples": 640
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 356,
+      "init_time_us": 2444,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 15986.59464089631,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 7680,
+        "peak_rss_kb": 7680
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.080067083,
+      "warm": {
+        "max_us": 5888,
+        "mean_us": 1468,
+        "min_us": 347,
+        "p50_us": 1276,
+        "p95_us": 2877,
+        "p999_us": 5512,
+        "p99_us": 4483,
+        "samples": 1280
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 64,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 340,
+      "init_time_us": 2221,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 20227.959623096223,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 7680,
+        "peak_rss_kb": 7680
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.1265575,
+      "warm": {
+        "max_us": 8163,
+        "mean_us": 2379,
+        "min_us": 523,
+        "p50_us": 2293,
+        "p95_us": 3288,
+        "p999_us": 7622,
+        "p99_us": 5059,
+        "samples": 2560
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 128,
+      "errors": 31,
+      "expect_error": false,
+      "first_query_us": 340,
+      "init_time_us": 3038,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: sorry, too many clients already",
+        "db error: FATAL: sorry, too many clients already"
+      ],
+      "qps": 17916.292100336945,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 7680,
+        "peak_rss_kb": 7680
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.216562667,
+      "warm": {
+        "max_us": 27094,
+        "mean_us": 3607,
+        "min_us": 181,
+        "p50_us": 2998,
+        "p95_us": 8232,
+        "p999_us": 26706,
+        "p99_us": 16598,
+        "samples": 3880
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 256,
+      "errors": 158,
+      "expect_error": false,
+      "first_query_us": 327,
+      "init_time_us": 2248,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute"
+      ],
+      "qps": 15847.027671659289,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 7680,
+        "peak_rss_kb": 7680
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.247365,
+      "warm": {
+        "max_us": 18577,
+        "mean_us": 4398,
+        "min_us": 165,
+        "p50_us": 4272,
+        "p95_us": 7455,
+        "p999_us": 13927,
+        "p99_us": 9730,
+        "samples": 3920
       },
       "workload": "select_1"
     },
     {
       "concurrency": 1,
       "errors": 0,
+      "expect_error": false,
+      "first_query_us": 3715,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 6067.500948047023,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 9600,
+        "peak_rss_kb": 9600
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.0065925,
+      "warm": {
+        "max_us": 211,
+        "mean_us": 157,
+        "min_us": 134,
+        "p50_us": 153,
+        "p95_us": 182,
+        "p999_us": 211,
+        "p99_us": 211,
+        "samples": 40
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 330,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 12911.94657682104,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 10032,
+        "peak_rss_kb": 10032
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.012391625,
+      "warm": {
+        "max_us": 476,
+        "mean_us": 217,
+        "min_us": 127,
+        "p50_us": 204,
+        "p95_us": 307,
+        "p999_us": 476,
+        "p99_us": 379,
+        "samples": 160
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 396,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 19068.049100226435,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 11216,
+        "peak_rss_kb": 11216
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.033564,
+      "warm": {
+        "max_us": 4057,
+        "mean_us": 725,
+        "min_us": 137,
+        "p50_us": 559,
+        "p95_us": 1646,
+        "p999_us": 3810,
+        "p99_us": 2663,
+        "samples": 640
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 384,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 20045.493874770476,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 12224,
+        "peak_rss_kb": 12224
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.06385475,
+      "warm": {
+        "max_us": 11796,
+        "mean_us": 1359,
+        "min_us": 129,
+        "p50_us": 694,
+        "p95_us": 4314,
+        "p999_us": 11737,
+        "p99_us": 7748,
+        "samples": 1280
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 64,
+      "errors": 25,
+      "expect_error": false,
+      "first_query_us": 340,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "HTTP error",
+        "warmup HTTP failed"
+      ],
+      "qps": 15239.47843940082,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 13232,
+        "peak_rss_kb": 13232
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.102365708,
+      "warm": {
+        "max_us": 39429,
+        "mean_us": 2237,
+        "min_us": 136,
+        "p50_us": 792,
+        "p95_us": 7686,
+        "p999_us": 33178,
+        "p99_us": 23867,
+        "samples": 1560
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 128,
+      "errors": 89,
+      "expect_error": false,
+      "first_query_us": 372,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "warmup HTTP failed",
+        "HTTP error",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 20693.829068335162,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 14832,
+        "peak_rss_kb": 14832
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.075384792,
+      "warm": {
+        "max_us": 13285,
+        "mean_us": 1577,
+        "min_us": 117,
+        "p50_us": 833,
+        "p95_us": 5126,
+        "p999_us": 11282,
+        "p99_us": 7872,
+        "samples": 1560
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 256,
+      "errors": 218,
+      "expect_error": false,
+      "first_query_us": 417,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "warmup HTTP failed"
+      ],
+      "qps": 18411.33574313493,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 18816,
+        "peak_rss_kb": 18816
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.082557834,
+      "warm": {
+        "max_us": 15782,
+        "mean_us": 1700,
+        "min_us": 152,
+        "p50_us": 910,
+        "p95_us": 5502,
+        "p999_us": 10334,
+        "p99_us": 8072,
+        "samples": 1520
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 417,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 6589.831428817135,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 18864,
+        "peak_rss_kb": 18864
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.006069958,
+      "warm": {
+        "max_us": 168,
+        "mean_us": 146,
+        "min_us": 136,
+        "p50_us": 144,
+        "p95_us": 160,
+        "p999_us": 168,
+        "p99_us": 168,
+        "samples": 40
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 278,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 17384.926725250247,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 18912,
+        "peak_rss_kb": 18912
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.009203375,
+      "warm": {
+        "max_us": 330,
+        "mean_us": 216,
+        "min_us": 136,
+        "p50_us": 211,
+        "p95_us": 282,
+        "p999_us": 330,
+        "p99_us": 324,
+        "samples": 160
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 298,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 26164.32150538386,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19152,
+        "peak_rss_kb": 19152
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.024460791,
+      "warm": {
+        "max_us": 1765,
+        "mean_us": 565,
+        "min_us": 155,
+        "p50_us": 497,
+        "p95_us": 1074,
+        "p999_us": 1733,
+        "p99_us": 1509,
+        "samples": 640
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 329,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 23440.03928990086,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19440,
+        "peak_rss_kb": 19440
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.054607417,
+      "warm": {
+        "max_us": 8953,
+        "mean_us": 1217,
+        "min_us": 147,
+        "p50_us": 708,
+        "p95_us": 3662,
+        "p999_us": 8665,
+        "p99_us": 5956,
+        "samples": 1280
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 64,
+      "errors": 28,
+      "expect_error": false,
+      "first_query_us": 324,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "warmup failed",
+        "warmup failed"
+      ],
+      "qps": 22830.71829387564,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19600,
+        "peak_rss_kb": 19600
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.063072917,
+      "warm": {
+        "max_us": 12531,
+        "mean_us": 1324,
+        "min_us": 139,
+        "p50_us": 758,
+        "p95_us": 4105,
+        "p999_us": 8298,
+        "p99_us": 6267,
+        "samples": 1440
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 128,
+      "errors": 91,
+      "expect_error": false,
+      "first_query_us": 339,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed"
+      ],
+      "qps": 21121.92380765491,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19632,
+        "peak_rss_kb": 19632
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.070069375,
+      "warm": {
+        "max_us": 11371,
+        "mean_us": 1509,
+        "min_us": 144,
+        "p50_us": 792,
+        "p95_us": 4875,
+        "p999_us": 10388,
+        "p99_us": 7825,
+        "samples": 1480
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 256,
+      "errors": 217,
+      "expect_error": false,
+      "first_query_us": 341,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "warmup failed",
+        "warmup failed",
+        "HTTP error",
+        "warmup failed"
+      ],
+      "qps": 20646.368172151746,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19696,
+        "peak_rss_kb": 19696
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.075558083,
+      "warm": {
+        "max_us": 13380,
+        "mean_us": 1550,
+        "min_us": 139,
+        "p50_us": 851,
+        "p95_us": 4984,
+        "p999_us": 11383,
+        "p99_us": 8150,
+        "samples": 1560
+      },
+      "workload": "select_1"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 397,
+      "init_time_us": 2566,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 3870.32776451223,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19696,
+        "peak_rss_kb": 19696
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.010335042,
+      "warm": {
+        "max_us": 257,
+        "mean_us": 202,
+        "min_us": 182,
+        "p50_us": 200,
+        "p95_us": 220,
+        "p999_us": 257,
+        "p99_us": 257,
+        "samples": 40
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 356,
+      "init_time_us": 2136,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 9903.671321908005,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19696,
+        "peak_rss_kb": 19696
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.016155625,
+      "warm": {
+        "max_us": 448,
+        "mean_us": 325,
+        "min_us": 237,
+        "p50_us": 323,
+        "p95_us": 394,
+        "p999_us": 448,
+        "p99_us": 434,
+        "samples": 160
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 323,
+      "init_time_us": 2047,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 16063.601823469802,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19696,
+        "peak_rss_kb": 19696
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.039841625,
+      "warm": {
+        "max_us": 1475,
+        "mean_us": 775,
+        "min_us": 200,
+        "p50_us": 769,
+        "p95_us": 990,
+        "p999_us": 1325,
+        "p99_us": 1131,
+        "samples": 640
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 273,
+      "init_time_us": 2150,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 18662.088623051324,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19696,
+        "peak_rss_kb": 19696
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.06858825,
+      "warm": {
+        "max_us": 2666,
+        "mean_us": 1303,
+        "min_us": 196,
+        "p50_us": 1280,
+        "p95_us": 1750,
+        "p999_us": 2631,
+        "p99_us": 2078,
+        "samples": 1280
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 64,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 327,
+      "init_time_us": 2121,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 21110.014361571568,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19696,
+        "peak_rss_kb": 19696
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.121269458,
+      "warm": {
+        "max_us": 5227,
+        "mean_us": 2342,
+        "min_us": 846,
+        "p50_us": 2300,
+        "p95_us": 3163,
+        "p999_us": 5035,
+        "p99_us": 4152,
+        "samples": 2560
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 128,
+      "errors": 39,
+      "expect_error": false,
+      "first_query_us": 330,
+      "init_time_us": 2145,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute"
+      ],
+      "qps": 18104.145848382195,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19696,
+        "peak_rss_kb": 19696
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.196640042,
+      "warm": {
+        "max_us": 18688,
+        "mean_us": 3666,
+        "min_us": 339,
+        "p50_us": 3408,
+        "p95_us": 5763,
+        "p999_us": 13962,
+        "p99_us": 10203,
+        "samples": 3560
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 256,
+      "errors": 98,
+      "expect_error": false,
+      "first_query_us": 330,
+      "init_time_us": 2204,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false",
+        "db error: FATAL: sorry, too many clients already",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute"
+      ],
+      "qps": 17396.689949420226,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19696,
+        "peak_rss_kb": 19696
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.3632875,
+      "warm": {
+        "max_us": 24147,
+        "mean_us": 3396,
+        "min_us": 220,
+        "p50_us": 2968,
+        "p95_us": 7034,
+        "p999_us": 15062,
+        "p99_us": 11347,
+        "samples": 6320
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 703,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 6010.781237767121,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19728,
+        "peak_rss_kb": 19728
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.006654709,
+      "warm": {
+        "max_us": 204,
+        "mean_us": 160,
+        "min_us": 139,
+        "p50_us": 155,
+        "p95_us": 192,
+        "p999_us": 204,
+        "p99_us": 204,
+        "samples": 40
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 333,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 15471.519205522018,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19744,
+        "peak_rss_kb": 19744
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.010341583,
+      "warm": {
+        "max_us": 385,
+        "mean_us": 239,
+        "min_us": 138,
+        "p50_us": 238,
+        "p95_us": 332,
+        "p999_us": 385,
+        "p99_us": 343,
+        "samples": 160
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 355,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 21006.219580573408,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19744,
+        "peak_rss_kb": 19744
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.030467167,
+      "warm": {
+        "max_us": 3592,
+        "mean_us": 692,
+        "min_us": 140,
+        "p50_us": 535,
+        "p95_us": 1609,
+        "p999_us": 3419,
+        "p99_us": 2756,
+        "samples": 640
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 360,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 20392.86828894802,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19792,
+        "peak_rss_kb": 19792
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.062767041,
+      "warm": {
+        "max_us": 12642,
+        "mean_us": 1361,
+        "min_us": 151,
+        "p50_us": 723,
+        "p95_us": 4275,
+        "p999_us": 10866,
+        "p99_us": 7169,
+        "samples": 1280
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 64,
+      "errors": 25,
+      "expect_error": false,
+      "first_query_us": 336,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 19810.69760907992,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19824,
+        "peak_rss_kb": 19824
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.078745334,
+      "warm": {
+        "max_us": 16560,
+        "mean_us": 1683,
+        "min_us": 140,
+        "p50_us": 897,
+        "p95_us": 5567,
+        "p999_us": 14583,
+        "p99_us": 8160,
+        "samples": 1560
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 128,
+      "errors": 90,
+      "expect_error": false,
+      "first_query_us": 395,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "HTTP error",
+        "warmup HTTP failed"
+      ],
+      "qps": 18597.29123356848,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19856,
+        "peak_rss_kb": 19856
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.081732333,
+      "warm": {
+        "max_us": 14217,
+        "mean_us": 1714,
+        "min_us": 139,
+        "p50_us": 792,
+        "p95_us": 5881,
+        "p999_us": 11233,
+        "p99_us": 8475,
+        "samples": 1520
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 256,
+      "errors": 218,
+      "expect_error": false,
+      "first_query_us": 426,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 16972.328249026752,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19888,
+        "peak_rss_kb": 19888
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.089557542,
+      "warm": {
+        "max_us": 16426,
+        "mean_us": 1771,
+        "min_us": 138,
+        "p50_us": 857,
+        "p95_us": 6117,
+        "p999_us": 14559,
+        "p99_us": 9630,
+        "samples": 1520
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 438,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 6578.406381054189,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19920,
+        "peak_rss_kb": 19920
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.0060805,
+      "warm": {
+        "max_us": 186,
+        "mean_us": 146,
+        "min_us": 134,
+        "p50_us": 144,
+        "p95_us": 169,
+        "p999_us": 186,
+        "p99_us": 186,
+        "samples": 40
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 311,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 16836.935437823988,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19920,
+        "peak_rss_kb": 19920
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.009502917,
+      "warm": {
+        "max_us": 373,
+        "mean_us": 223,
+        "min_us": 129,
+        "p50_us": 218,
+        "p95_us": 304,
+        "p999_us": 373,
+        "p99_us": 329,
+        "samples": 160
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 297,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 23347.72355682431,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19936,
+        "peak_rss_kb": 19936
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.027411666,
+      "warm": {
+        "max_us": 2069,
+        "mean_us": 621,
+        "min_us": 139,
+        "p50_us": 516,
+        "p95_us": 1399,
+        "p999_us": 2064,
+        "p99_us": 1935,
+        "samples": 640
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 304,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 26068.25095783002,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19952,
+        "peak_rss_kb": 19952
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.049101875,
+      "warm": {
+        "max_us": 9011,
+        "mean_us": 1077,
+        "min_us": 133,
+        "p50_us": 700,
+        "p95_us": 3117,
+        "p999_us": 6707,
+        "p99_us": 4502,
+        "samples": 1280
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 64,
+      "errors": 26,
+      "expect_error": false,
+      "first_query_us": 339,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed"
+      ],
+      "qps": 18658.042853792827,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19984,
+        "peak_rss_kb": 19984
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.081466208,
+      "warm": {
+        "max_us": 14744,
+        "mean_us": 1774,
+        "min_us": 123,
+        "p50_us": 905,
+        "p95_us": 5724,
+        "p999_us": 12956,
+        "p99_us": 10455,
+        "samples": 1520
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 128,
+      "errors": 89,
+      "expect_error": false,
+      "first_query_us": 468,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "HTTP error",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed"
+      ],
+      "qps": 20446.502865538056,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20016,
+        "peak_rss_kb": 20016
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.076296666,
+      "warm": {
+        "max_us": 14149,
+        "mean_us": 1607,
+        "min_us": 134,
+        "p50_us": 853,
+        "p95_us": 5261,
+        "p999_us": 12871,
+        "p99_us": 8197,
+        "samples": 1560
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 256,
+      "errors": 218,
+      "expect_error": false,
+      "first_query_us": 362,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed"
+      ],
+      "qps": 18743.68988131027,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20064,
+        "peak_rss_kb": 20064
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.081093958,
+      "warm": {
+        "max_us": 11449,
+        "mean_us": 1649,
+        "min_us": 132,
+        "p50_us": 826,
+        "p95_us": 5600,
+        "p999_us": 10312,
+        "p99_us": 8954,
+        "samples": 1520
+      },
+      "workload": "param_select"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 376,
+      "init_time_us": 2337,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 3941.0808414207595,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20064,
+        "peak_rss_kb": 20064
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.0101495,
+      "warm": {
+        "max_us": 227,
+        "mean_us": 198,
+        "min_us": 176,
+        "p50_us": 196,
+        "p95_us": 218,
+        "p999_us": 227,
+        "p99_us": 227,
+        "samples": 40
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 307,
+      "init_time_us": 2108,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 9679.760842148873,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20064,
+        "peak_rss_kb": 20064
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.016529334,
+      "warm": {
+        "max_us": 482,
+        "mean_us": 329,
+        "min_us": 236,
+        "p50_us": 326,
+        "p95_us": 397,
+        "p999_us": 482,
+        "p99_us": 458,
+        "samples": 160
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 311,
+      "init_time_us": 2178,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 16395.367314764433,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20064,
+        "peak_rss_kb": 20064
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.039035417,
+      "warm": {
+        "max_us": 1483,
+        "mean_us": 757,
+        "min_us": 497,
+        "p50_us": 743,
+        "p95_us": 970,
+        "p999_us": 1453,
+        "p99_us": 1191,
+        "samples": 640
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 323,
+      "init_time_us": 2110,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 17636.67409694235,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20064,
+        "peak_rss_kb": 20064
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.072576042,
+      "warm": {
+        "max_us": 3398,
+        "mean_us": 1398,
+        "min_us": 255,
+        "p50_us": 1344,
+        "p95_us": 2073,
+        "p999_us": 3350,
+        "p99_us": 2598,
+        "samples": 1280
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 64,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 321,
+      "init_time_us": 2131,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 18315.575214590932,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20064,
+        "peak_rss_kb": 20064
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.13977175,
+      "warm": {
+        "max_us": 8445,
+        "mean_us": 2742,
+        "min_us": 1010,
+        "p50_us": 2606,
+        "p95_us": 4201,
+        "p999_us": 7181,
+        "p99_us": 5649,
+        "samples": 2560
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 128,
+      "errors": 39,
+      "expect_error": false,
+      "first_query_us": 321,
+      "init_time_us": 2169,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false",
+        "db error: FATAL: sorry, too many clients already",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute"
+      ],
+      "qps": 20053.160590751464,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20064,
+        "peak_rss_kb": 20064
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.177528125,
+      "warm": {
+        "max_us": 15779,
+        "mean_us": 3305,
+        "min_us": 308,
+        "p50_us": 3083,
+        "p95_us": 5167,
+        "p999_us": 13306,
+        "p99_us": 10256,
+        "samples": 3560
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 256,
+      "errors": 116,
+      "expect_error": false,
+      "first_query_us": 399,
+      "init_time_us": 2274,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false",
+        "db error: FATAL: sorry, too many clients already",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute"
+      ],
+      "qps": 5127.974247269376,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20064,
+        "peak_rss_kb": 20064
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 1.092049166,
+      "warm": {
+        "max_us": 18597,
+        "mean_us": 3042,
+        "min_us": 173,
+        "p50_us": 2661,
+        "p95_us": 7082,
+        "p999_us": 13533,
+        "p99_us": 9724,
+        "samples": 5600
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 934,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 5320.917858330562,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20064,
+        "peak_rss_kb": 20064
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.0075175,
+      "warm": {
+        "max_us": 271,
+        "mean_us": 181,
+        "min_us": 132,
+        "p50_us": 184,
+        "p95_us": 219,
+        "p999_us": 271,
+        "p99_us": 271,
+        "samples": 40
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 485,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 15961.02955025011,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20064,
+        "peak_rss_kb": 20064
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.010024416,
+      "warm": {
+        "max_us": 420,
+        "mean_us": 229,
+        "min_us": 136,
+        "p50_us": 223,
+        "p95_us": 304,
+        "p999_us": 420,
+        "p99_us": 349,
+        "samples": 160
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 369,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 20935.472131697203,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20080,
+        "peak_rss_kb": 20080
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.030570125,
+      "warm": {
+        "max_us": 3657,
+        "mean_us": 686,
+        "min_us": 131,
+        "p50_us": 538,
+        "p95_us": 1537,
+        "p999_us": 2948,
+        "p99_us": 2389,
+        "samples": 640
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 362,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 20260.831935401886,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20112,
+        "peak_rss_kb": 20112
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.063176083,
+      "warm": {
+        "max_us": 11352,
+        "mean_us": 1380,
+        "min_us": 140,
+        "p50_us": 702,
+        "p95_us": 4557,
+        "p999_us": 9111,
+        "p99_us": 7244,
+        "samples": 1280
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 64,
+      "errors": 27,
+      "expect_error": false,
+      "first_query_us": 367,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 19820.73166034573,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20176,
+        "peak_rss_kb": 20176
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.074669292,
+      "warm": {
+        "max_us": 14942,
+        "mean_us": 1586,
+        "min_us": 123,
+        "p50_us": 741,
+        "p95_us": 5340,
+        "p999_us": 14751,
+        "p99_us": 7825,
+        "samples": 1480
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 128,
+      "errors": 90,
+      "expect_error": false,
+      "first_query_us": 359,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "HTTP error",
+        "warmup HTTP failed",
+        "HTTP error",
+        "warmup HTTP failed"
+      ],
+      "qps": 19860.194682171554,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20208,
+        "peak_rss_kb": 20208
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.076535,
+      "warm": {
+        "max_us": 13027,
+        "mean_us": 1596,
+        "min_us": 136,
+        "p50_us": 806,
+        "p95_us": 5272,
+        "p999_us": 11287,
+        "p99_us": 8807,
+        "samples": 1520
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 256,
+      "errors": 217,
+      "expect_error": false,
+      "first_query_us": 471,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 18909.4823926779,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20288,
+        "peak_rss_kb": 20288
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.082498292,
+      "warm": {
+        "max_us": 27853,
+        "mean_us": 1621,
+        "min_us": 132,
+        "p50_us": 841,
+        "p95_us": 5159,
+        "p999_us": 13424,
+        "p99_us": 8554,
+        "samples": 1560
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 401,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 6684.910902671875,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20288,
+        "peak_rss_kb": 20288
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.005983625,
+      "warm": {
+        "max_us": 160,
+        "mean_us": 144,
+        "min_us": 134,
+        "p50_us": 143,
+        "p95_us": 156,
+        "p999_us": 160,
+        "p99_us": 160,
+        "samples": 40
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 318,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 17294.41614105153,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20288,
+        "peak_rss_kb": 20288
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.009251541,
+      "warm": {
+        "max_us": 370,
+        "mean_us": 218,
+        "min_us": 140,
+        "p50_us": 212,
+        "p95_us": 298,
+        "p999_us": 370,
+        "p99_us": 348,
+        "samples": 160
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 340,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 24330.36098690483,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20304,
+        "peak_rss_kb": 20304
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.026304583,
+      "warm": {
+        "max_us": 2356,
+        "mean_us": 604,
+        "min_us": 138,
+        "p50_us": 500,
+        "p95_us": 1280,
+        "p999_us": 2349,
+        "p99_us": 1856,
+        "samples": 640
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 328,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 22488.706364925856,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20320,
+        "peak_rss_kb": 20320
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.056917458,
+      "warm": {
+        "max_us": 9613,
+        "mean_us": 1247,
+        "min_us": 134,
+        "p50_us": 705,
+        "p95_us": 3885,
+        "p999_us": 7869,
+        "p99_us": 5671,
+        "samples": 1280
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 64,
+      "errors": 28,
+      "expect_error": false,
+      "first_query_us": 342,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "warmup failed"
+      ],
+      "qps": 21218.296218554817,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20368,
+        "peak_rss_kb": 20368
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.067865958,
+      "warm": {
+        "max_us": 15674,
+        "mean_us": 1464,
+        "min_us": 133,
+        "p50_us": 757,
+        "p95_us": 4742,
+        "p999_us": 10540,
+        "p99_us": 7335,
+        "samples": 1440
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 128,
+      "errors": 89,
+      "expect_error": false,
+      "first_query_us": 369,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "warmup failed",
+        "HTTP error",
+        "HTTP error",
+        "warmup failed"
+      ],
+      "qps": 21725.128383671337,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20400,
+        "peak_rss_kb": 20400
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.07180625,
+      "warm": {
+        "max_us": 12263,
+        "mean_us": 1483,
+        "min_us": 129,
+        "p50_us": 798,
+        "p95_us": 4706,
+        "p999_us": 10914,
+        "p99_us": 7316,
+        "samples": 1560
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 256,
+      "errors": 217,
+      "expect_error": false,
+      "first_query_us": 354,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed"
+      ],
+      "qps": 21488.81212546447,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20448,
+        "peak_rss_kb": 20448
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.072595916,
+      "warm": {
+        "max_us": 10614,
+        "mean_us": 1457,
+        "min_us": 122,
+        "p50_us": 846,
+        "p95_us": 4516,
+        "p999_us": 8935,
+        "p99_us": 7320,
+        "samples": 1560
+      },
+      "workload": "prep_cache_hit"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 366,
+      "init_time_us": 2339,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 3910.896481112228,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20448,
+        "peak_rss_kb": 20448
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.010227834,
+      "warm": {
+        "max_us": 253,
+        "mean_us": 201,
+        "min_us": 177,
+        "p50_us": 201,
+        "p95_us": 221,
+        "p999_us": 253,
+        "p99_us": 253,
+        "samples": 40
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 323,
+      "init_time_us": 2040,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 9788.078316372226,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20448,
+        "peak_rss_kb": 20448
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.016346416,
+      "warm": {
+        "max_us": 474,
+        "mean_us": 325,
+        "min_us": 235,
+        "p50_us": 324,
+        "p95_us": 393,
+        "p999_us": 474,
+        "p99_us": 429,
+        "samples": 160
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 339,
+      "init_time_us": 2181,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 15454.224406204628,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20448,
+        "peak_rss_kb": 20448
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.041412625,
+      "warm": {
+        "max_us": 1844,
+        "mean_us": 821,
+        "min_us": 341,
+        "p50_us": 794,
+        "p95_us": 1092,
+        "p999_us": 1765,
+        "p99_us": 1555,
+        "samples": 640
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 320,
+      "init_time_us": 2159,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 15541.344237399473,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20448,
+        "peak_rss_kb": 20448
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.082360958,
+      "warm": {
+        "max_us": 3674,
+        "mean_us": 1462,
+        "min_us": 557,
+        "p50_us": 1420,
+        "p95_us": 2078,
+        "p999_us": 3552,
+        "p99_us": 2701,
+        "samples": 1280
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 64,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 349,
+      "init_time_us": 2209,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 21080.9330783309,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20448,
+        "peak_rss_kb": 20448
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.12143675,
+      "warm": {
+        "max_us": 7808,
+        "mean_us": 2266,
+        "min_us": 285,
+        "p50_us": 2186,
+        "p95_us": 3268,
+        "p999_us": 6239,
+        "p99_us": 4388,
+        "samples": 2560
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 128,
+      "errors": 39,
+      "expect_error": false,
+      "first_query_us": 348,
+      "init_time_us": 2212,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: sorry, too many clients already",
+        "db error: FATAL: sorry, too many clients already"
+      ],
+      "qps": 18832.553603015323,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20448,
+        "peak_rss_kb": 20448
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.189034375,
+      "warm": {
+        "max_us": 19649,
+        "mean_us": 3537,
+        "min_us": 181,
+        "p50_us": 3296,
+        "p95_us": 5720,
+        "p999_us": 13380,
+        "p99_us": 7903,
+        "samples": 3560
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 256,
+      "errors": 168,
       "expect_error": false,
       "first_query_us": 313,
-      "init_time_us": 0,
-      "iterations_per_worker": 100,
+      "init_time_us": 2108,
+      "iterations_per_worker": 40,
       "notes": [
-        "POST /v1/query with Basic auth"
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: sorry, too many clients already"
       ],
-      "qps": 13446.538847454127,
+      "qps": 15578.360416423558,
       "resources": {
-        "gateway_cpu_jiffies": 1,
-        "gateway_rss_kb": 9380
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20448,
+        "peak_rss_kb": 20448
       },
-      "transport": "httpgres_native_v1",
-      "wall_secs": 0.007436858,
+      "transport": "direct_postgres",
+      "wall_secs": 0.225954459,
       "warm": {
-        "max_us": 121,
-        "mean_us": 72,
-        "min_us": 64,
-        "p50_us": 70,
-        "p95_us": 81,
-        "p999_us": 121,
-        "p99_us": 113,
-        "samples": 100
+        "max_us": 22540,
+        "mean_us": 4088,
+        "min_us": 176,
+        "p50_us": 3685,
+        "p95_us": 7891,
+        "p999_us": 17670,
+        "p99_us": 11773,
+        "samples": 3520
       },
-      "workload": "select_1"
+      "workload": "prep_cache_miss"
     },
     {
       "concurrency": 1,
       "errors": 0,
       "expect_error": false,
-      "first_query_us": 393,
+      "first_query_us": 773,
       "init_time_us": 0,
-      "iterations_per_worker": 100,
+      "iterations_per_worker": 40,
       "notes": [
         "reqwest http1_only → POST /sql (Neon-compatible)"
       ],
-      "qps": 13291.53235019413,
+      "qps": 3505.92720818634,
       "resources": {
-        "gateway_cpu_jiffies": 2,
-        "gateway_rss_kb": 9404
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20448,
+        "peak_rss_kb": 20448
       },
       "transport": "httpgres_http1_neon",
-      "wall_secs": 0.007523587,
+      "wall_secs": 0.01140925,
       "warm": {
-        "max_us": 116,
-        "mean_us": 72,
-        "min_us": 67,
-        "p50_us": 70,
-        "p95_us": 79,
-        "p999_us": 116,
-        "p99_us": 90,
-        "samples": 100
+        "max_us": 439,
+        "mean_us": 279,
+        "min_us": 241,
+        "p50_us": 260,
+        "p95_us": 374,
+        "p999_us": 439,
+        "p99_us": 439,
+        "samples": 40
       },
-      "workload": "param_select"
+      "workload": "prep_cache_miss"
     },
     {
-      "concurrency": 1,
+      "concurrency": 4,
       "errors": 0,
       "expect_error": false,
-      "first_query_us": 182,
+      "first_query_us": 368,
       "init_time_us": 0,
-      "iterations_per_worker": 100,
-      "notes": [
-        "POST /v1/query with Basic auth"
-      ],
-      "qps": 11603.504536854238,
-      "resources": {
-        "gateway_cpu_jiffies": 2,
-        "gateway_rss_kb": 9412
-      },
-      "transport": "httpgres_native_v1",
-      "wall_secs": 0.008618086,
-      "warm": {
-        "max_us": 558,
-        "mean_us": 84,
-        "min_us": 67,
-        "p50_us": 75,
-        "p95_us": 107,
-        "p999_us": 558,
-        "p99_us": 217,
-        "samples": 100
-      },
-      "workload": "param_select"
-    },
-    {
-      "concurrency": 1,
-      "errors": 0,
-      "expect_error": false,
-      "first_query_us": 415,
-      "init_time_us": 0,
-      "iterations_per_worker": 100,
+      "iterations_per_worker": 40,
       "notes": [
         "reqwest http1_only → POST /sql (Neon-compatible)"
       ],
-      "qps": 8885.349755355222,
+      "qps": 9869.48652700973,
       "resources": {
-        "gateway_cpu_jiffies": 3,
-        "gateway_rss_kb": 9440
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20544,
+        "peak_rss_kb": 20544
       },
       "transport": "httpgres_http1_neon",
-      "wall_secs": 0.011254481,
+      "wall_secs": 0.016211583,
       "warm": {
-        "max_us": 1515,
-        "mean_us": 110,
-        "min_us": 65,
-        "p50_us": 74,
-        "p95_us": 180,
-        "p999_us": 1515,
-        "p99_us": 601,
-        "samples": 100
+        "max_us": 565,
+        "mean_us": 386,
+        "min_us": 157,
+        "p50_us": 385,
+        "p95_us": 504,
+        "p999_us": 565,
+        "p99_us": 525,
+        "samples": 160
       },
-      "workload": "prep_cache_hit"
+      "workload": "prep_cache_miss"
     },
     {
-      "concurrency": 1,
+      "concurrency": 16,
       "errors": 0,
       "expect_error": false,
-      "first_query_us": 204,
+      "first_query_us": 362,
       "init_time_us": 0,
-      "iterations_per_worker": 100,
-      "notes": [
-        "POST /v1/query with Basic auth"
-      ],
-      "qps": 14382.893331860525,
-      "resources": {
-        "gateway_cpu_jiffies": 3,
-        "gateway_rss_kb": 9456
-      },
-      "transport": "httpgres_native_v1",
-      "wall_secs": 0.006952704,
-      "warm": {
-        "max_us": 107,
-        "mean_us": 68,
-        "min_us": 64,
-        "p50_us": 65,
-        "p95_us": 77,
-        "p999_us": 107,
-        "p99_us": 83,
-        "samples": 100
-      },
-      "workload": "prep_cache_hit"
-    },
-    {
-      "concurrency": 1,
-      "errors": 0,
-      "expect_error": false,
-      "first_query_us": 393,
-      "init_time_us": 0,
-      "iterations_per_worker": 100,
+      "iterations_per_worker": 40,
       "notes": [
         "reqwest http1_only → POST /sql (Neon-compatible)"
       ],
-      "qps": 10083.154769065002,
+      "qps": 12272.006963443551,
       "resources": {
-        "gateway_cpu_jiffies": 4,
-        "gateway_rss_kb": 9464
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20736,
+        "peak_rss_kb": 20736
       },
       "transport": "httpgres_http1_neon",
-      "wall_secs": 0.009917531,
+      "wall_secs": 0.052151209,
       "warm": {
-        "max_us": 152,
-        "mean_us": 97,
-        "min_us": 88,
-        "p50_us": 97,
-        "p95_us": 105,
-        "p999_us": 152,
-        "p99_us": 132,
-        "samples": 100
+        "max_us": 8770,
+        "mean_us": 1154,
+        "min_us": 238,
+        "p50_us": 825,
+        "p95_us": 3047,
+        "p999_us": 8710,
+        "p99_us": 5652,
+        "samples": 640
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 465,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 11563.130441858742,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20800,
+        "peak_rss_kb": 20800
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.110696667,
+      "warm": {
+        "max_us": 24269,
+        "mean_us": 2388,
+        "min_us": 219,
+        "p50_us": 935,
+        "p95_us": 8810,
+        "p999_us": 22643,
+        "p99_us": 15803,
+        "samples": 1280
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 64,
+      "errors": 25,
+      "expect_error": false,
+      "first_query_us": 472,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 11909.377970211272,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20896,
+        "peak_rss_kb": 20896
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.130989209,
+      "warm": {
+        "max_us": 31896,
+        "mean_us": 2828,
+        "min_us": 242,
+        "p50_us": 983,
+        "p95_us": 10696,
+        "p999_us": 24276,
+        "p99_us": 16791,
+        "samples": 1560
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 128,
+      "errors": 89,
+      "expect_error": false,
+      "first_query_us": 468,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 11859.758357423469,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20928,
+        "peak_rss_kb": 20928
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.13153725,
+      "warm": {
+        "max_us": 35748,
+        "mean_us": 2787,
+        "min_us": 230,
+        "p50_us": 1033,
+        "p95_us": 10053,
+        "p999_us": 24530,
+        "p99_us": 16764,
+        "samples": 1560
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 256,
+      "errors": 217,
+      "expect_error": false,
+      "first_query_us": 469,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 11913.148564981071,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20960,
+        "peak_rss_kb": 20960
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.13094775,
+      "warm": {
+        "max_us": 28663,
+        "mean_us": 2722,
+        "min_us": 263,
+        "p50_us": 952,
+        "p95_us": 9938,
+        "p999_us": 26218,
+        "p99_us": 15871,
+        "samples": 1560
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 579,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 3854.8799600017655,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20960,
+        "peak_rss_kb": 20960
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.010376458,
+      "warm": {
+        "max_us": 299,
+        "mean_us": 253,
+        "min_us": 229,
+        "p50_us": 251,
+        "p95_us": 286,
+        "p999_us": 299,
+        "p99_us": 299,
+        "samples": 40
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 310,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 9052.589889388668,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20960,
+        "peak_rss_kb": 20960
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.0176745,
+      "warm": {
+        "max_us": 1794,
+        "mean_us": 417,
+        "min_us": 171,
+        "p50_us": 383,
+        "p95_us": 562,
+        "p999_us": 1794,
+        "p99_us": 1550,
+        "samples": 160
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 342,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 13486.354285473457,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20976,
+        "peak_rss_kb": 20976
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.047455375,
+      "warm": {
+        "max_us": 6746,
+        "mean_us": 1073,
+        "min_us": 230,
+        "p50_us": 785,
+        "p95_us": 2862,
+        "p999_us": 6139,
+        "p99_us": 5171,
+        "samples": 640
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 465,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 12855.06247474997,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21008,
+        "peak_rss_kb": 21008
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.099571667,
+      "warm": {
+        "max_us": 17175,
+        "mean_us": 2151,
+        "min_us": 233,
+        "p50_us": 979,
+        "p95_us": 7266,
+        "p999_us": 16766,
+        "p99_us": 12841,
+        "samples": 1280
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 64,
+      "errors": 25,
+      "expect_error": false,
+      "first_query_us": 453,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed"
+      ],
+      "qps": 12520.63778331033,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21040,
+        "peak_rss_kb": 21040
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.124594292,
+      "warm": {
+        "max_us": 27900,
+        "mean_us": 2668,
+        "min_us": 224,
+        "p50_us": 996,
+        "p95_us": 9331,
+        "p999_us": 23851,
+        "p99_us": 16037,
+        "samples": 1560
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 128,
+      "errors": 89,
+      "expect_error": false,
+      "first_query_us": 511,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "HTTP error",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed"
+      ],
+      "qps": 12016.468662736655,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21088,
+        "peak_rss_kb": 21088
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.129821834,
+      "warm": {
+        "max_us": 24719,
+        "mean_us": 2717,
+        "min_us": 247,
+        "p50_us": 938,
+        "p95_us": 10491,
+        "p999_us": 22672,
+        "p99_us": 17116,
+        "samples": 1560
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 256,
+      "errors": 222,
+      "expect_error": false,
+      "first_query_us": 534,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "warmup failed",
+        "warmup failed"
+      ],
+      "qps": 11423.227757818533,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21120,
+        "peak_rss_kb": 21120
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.119055667,
+      "warm": {
+        "max_us": 22201,
+        "mean_us": 2408,
+        "min_us": 229,
+        "p50_us": 936,
+        "p95_us": 8625,
+        "p999_us": 22045,
+        "p99_us": 14786,
+        "samples": 1360
+      },
+      "workload": "prep_cache_miss"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 524,
+      "init_time_us": 2337,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 3573.0766530347837,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21120,
+        "peak_rss_kb": 21120
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.011194834,
+      "warm": {
+        "max_us": 265,
+        "mean_us": 225,
+        "min_us": 199,
+        "p50_us": 225,
+        "p95_us": 247,
+        "p999_us": 265,
+        "p99_us": 265,
+        "samples": 40
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 359,
+      "init_time_us": 2149,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 8446.874727621285,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21120,
+        "peak_rss_kb": 21120
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.018941917,
+      "warm": {
+        "max_us": 647,
+        "mean_us": 374,
+        "min_us": 260,
+        "p50_us": 367,
+        "p95_us": 483,
+        "p999_us": 647,
+        "p99_us": 614,
+        "samples": 160
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 358,
+      "init_time_us": 2119,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 14639.056004133336,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21120,
+        "peak_rss_kb": 21120
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.043718666,
+      "warm": {
+        "max_us": 1686,
+        "mean_us": 864,
+        "min_us": 513,
+        "p50_us": 846,
+        "p95_us": 1122,
+        "p999_us": 1685,
+        "p99_us": 1386,
+        "samples": 640
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 391,
+      "init_time_us": 2155,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 15018.112606441899,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21120,
+        "peak_rss_kb": 21120
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.085230417,
+      "warm": {
+        "max_us": 4058,
+        "mean_us": 1575,
+        "min_us": 462,
+        "p50_us": 1531,
+        "p95_us": 2172,
+        "p999_us": 3569,
+        "p99_us": 2725,
+        "samples": 1280
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 64,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 373,
+      "init_time_us": 2148,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 16869.485770364703,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21120,
+        "peak_rss_kb": 21120
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.151753292,
+      "warm": {
+        "max_us": 14967,
+        "mean_us": 2979,
+        "min_us": 317,
+        "p50_us": 2864,
+        "p95_us": 4199,
+        "p999_us": 7714,
+        "p99_us": 5753,
+        "samples": 2560
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 128,
+      "errors": 39,
+      "expect_error": false,
+      "first_query_us": 381,
+      "init_time_us": 2309,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: sorry, too many clients already",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute"
+      ],
+      "qps": 15112.673791768793,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21120,
+        "peak_rss_kb": 21120
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.235563875,
+      "warm": {
+        "max_us": 18101,
+        "mean_us": 4534,
+        "min_us": 499,
+        "p50_us": 4363,
+        "p95_us": 6168,
+        "p999_us": 16737,
+        "p99_us": 11910,
+        "samples": 3560
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 256,
+      "errors": 148,
+      "expect_error": false,
+      "first_query_us": 406,
+      "init_time_us": 2193,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false",
+        "db error: FATAL: sorry, too many clients already",
+        "db error: FATAL: sorry, too many clients already",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute"
+      ],
+      "qps": 14431.315955623704,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21120,
+        "peak_rss_kb": 21120
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.299349,
+      "warm": {
+        "max_us": 31900,
+        "mean_us": 4297,
+        "min_us": 243,
+        "p50_us": 3529,
+        "p95_us": 10317,
+        "p999_us": 24022,
+        "p99_us": 16685,
+        "samples": 4320
       },
       "workload": "rows_100"
     },
@@ -231,28 +2920,224 @@
       "concurrency": 1,
       "errors": 0,
       "expect_error": false,
-      "first_query_us": 271,
+      "first_query_us": 743,
       "init_time_us": 0,
-      "iterations_per_worker": 100,
+      "iterations_per_worker": 40,
       "notes": [
-        "POST /v1/query with Basic auth"
+        "reqwest http1_only → POST /sql (Neon-compatible)"
       ],
-      "qps": 9425.208379575763,
+      "qps": 5216.512662171598,
       "resources": {
-        "gateway_cpu_jiffies": 5,
-        "gateway_rss_kb": 9536
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21136,
+        "peak_rss_kb": 21136
       },
-      "transport": "httpgres_native_v1",
-      "wall_secs": 0.010609845,
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.007667958,
       "warm": {
-        "max_us": 123,
-        "mean_us": 104,
-        "min_us": 94,
-        "p50_us": 104,
-        "p95_us": 115,
-        "p999_us": 123,
-        "p99_us": 120,
-        "samples": 100
+        "max_us": 230,
+        "mean_us": 184,
+        "min_us": 165,
+        "p50_us": 179,
+        "p95_us": 216,
+        "p999_us": 230,
+        "p99_us": 230,
+        "samples": 40
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 383,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 13435.40546752146,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21264,
+        "peak_rss_kb": 21264
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.011908833,
+      "warm": {
+        "max_us": 472,
+        "mean_us": 269,
+        "min_us": 166,
+        "p50_us": 269,
+        "p95_us": 347,
+        "p999_us": 472,
+        "p99_us": 396,
+        "samples": 160
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 363,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 18419.783999251697,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21376,
+        "peak_rss_kb": 21376
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.03474525,
+      "warm": {
+        "max_us": 5565,
+        "mean_us": 764,
+        "min_us": 174,
+        "p50_us": 596,
+        "p95_us": 1833,
+        "p999_us": 3572,
+        "p99_us": 2970,
+        "samples": 640
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 376,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 17661.617808054696,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21392,
+        "peak_rss_kb": 21392
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.072473542,
+      "warm": {
+        "max_us": 17017,
+        "mean_us": 1570,
+        "min_us": 159,
+        "p50_us": 717,
+        "p95_us": 5293,
+        "p999_us": 15058,
+        "p99_us": 8991,
+        "samples": 1280
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 64,
+      "errors": 25,
+      "expect_error": false,
+      "first_query_us": 388,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 16948.653879240494,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21424,
+        "peak_rss_kb": 21424
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.092042708,
+      "warm": {
+        "max_us": 25165,
+        "mean_us": 1975,
+        "min_us": 165,
+        "p50_us": 794,
+        "p95_us": 6942,
+        "p999_us": 14979,
+        "p99_us": 11650,
+        "samples": 1560
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 128,
+      "errors": 89,
+      "expect_error": false,
+      "first_query_us": 385,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 16820.132404632008,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21472,
+        "peak_rss_kb": 21472
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.092746,
+      "warm": {
+        "max_us": 14229,
+        "mean_us": 1954,
+        "min_us": 166,
+        "p50_us": 853,
+        "p95_us": 6882,
+        "p999_us": 12633,
+        "p99_us": 10281,
+        "samples": 1560
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 256,
+      "errors": 217,
+      "expect_error": false,
+      "first_query_us": 407,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "warmup HTTP failed"
+      ],
+      "qps": 17088.976725985827,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21632,
+        "peak_rss_kb": 21632
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.091286917,
+      "warm": {
+        "max_us": 17796,
+        "mean_us": 1858,
+        "min_us": 140,
+        "p50_us": 928,
+        "p95_us": 6044,
+        "p999_us": 14936,
+        "p99_us": 9440,
+        "samples": 1560
       },
       "workload": "rows_100"
     },
@@ -260,30 +3145,2317 @@
       "concurrency": 1,
       "errors": 0,
       "expect_error": false,
-      "first_query_us": 734,
+      "first_query_us": 462,
       "init_time_us": 0,
-      "iterations_per_worker": 100,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 5487.344811029563,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21744,
+        "peak_rss_kb": 21744
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.0072895,
+      "warm": {
+        "max_us": 199,
+        "mean_us": 176,
+        "min_us": 161,
+        "p50_us": 174,
+        "p95_us": 198,
+        "p999_us": 199,
+        "p99_us": 199,
+        "samples": 40
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 350,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 14320.824600240894,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 21840,
+        "peak_rss_kb": 21840
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.011172541,
+      "warm": {
+        "max_us": 409,
+        "mean_us": 268,
+        "min_us": 175,
+        "p50_us": 265,
+        "p95_us": 349,
+        "p999_us": 409,
+        "p99_us": 404,
+        "samples": 160
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 361,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 18007.963064992455,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 22016,
+        "peak_rss_kb": 22016
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.035539833,
+      "warm": {
+        "max_us": 4652,
+        "mean_us": 804,
+        "min_us": 170,
+        "p50_us": 594,
+        "p95_us": 1952,
+        "p999_us": 4554,
+        "p99_us": 3705,
+        "samples": 640
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 350,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 21561.66235363232,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 22064,
+        "peak_rss_kb": 22064
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.059364625,
+      "warm": {
+        "max_us": 9123,
+        "mean_us": 1292,
+        "min_us": 226,
+        "p50_us": 812,
+        "p95_us": 3589,
+        "p999_us": 8218,
+        "p99_us": 5892,
+        "samples": 1280
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 64,
+      "errors": 25,
+      "expect_error": false,
+      "first_query_us": 381,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "warmup failed",
+        "HTTP error",
+        "warmup failed",
+        "HTTP error",
+        "warmup failed"
+      ],
+      "qps": 18300.5782701186,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 22144,
+        "peak_rss_kb": 22144
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.085243208,
+      "warm": {
+        "max_us": 17731,
+        "mean_us": 1782,
+        "min_us": 145,
+        "p50_us": 840,
+        "p95_us": 5749,
+        "p999_us": 13261,
+        "p99_us": 9329,
+        "samples": 1560
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 128,
+      "errors": 89,
+      "expect_error": false,
+      "first_query_us": 384,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "warmup failed",
+        "HTTP error",
+        "warmup failed",
+        "warmup failed"
+      ],
+      "qps": 18440.642703681922,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 22176,
+        "peak_rss_kb": 22176
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.08459575,
+      "warm": {
+        "max_us": 15257,
+        "mean_us": 1745,
+        "min_us": 165,
+        "p50_us": 855,
+        "p95_us": 5863,
+        "p999_us": 14168,
+        "p99_us": 8645,
+        "samples": 1560
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 256,
+      "errors": 217,
+      "expect_error": false,
+      "first_query_us": 386,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "warmup failed",
+        "warmup failed",
+        "HTTP error",
+        "warmup failed"
+      ],
+      "qps": 16904.827328404543,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 22208,
+        "peak_rss_kb": 22208
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.092281333,
+      "warm": {
+        "max_us": 20164,
+        "mean_us": 1807,
+        "min_us": 132,
+        "p50_us": 838,
+        "p95_us": 6118,
+        "p999_us": 16231,
+        "p99_us": 9981,
+        "samples": 1560
+      },
+      "workload": "rows_100"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 534,
+      "init_time_us": 2351,
+      "iterations_per_worker": 20,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 2107.6481281450065,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 22208,
+        "peak_rss_kb": 22208
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.00948925,
+      "warm": {
+        "max_us": 383,
+        "mean_us": 355,
+        "min_us": 323,
+        "p50_us": 353,
+        "p95_us": 375,
+        "p999_us": 383,
+        "p99_us": 383,
+        "samples": 20
+      },
+      "workload": "rows_1000"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 462,
+      "init_time_us": 2046,
+      "iterations_per_worker": 20,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 5240.117237142947,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 22208,
+        "peak_rss_kb": 22208
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.015266834,
+      "warm": {
+        "max_us": 714,
+        "mean_us": 579,
+        "min_us": 437,
+        "p50_us": 577,
+        "p95_us": 705,
+        "p999_us": 714,
+        "p99_us": 713,
+        "samples": 80
+      },
+      "workload": "rows_1000"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 536,
+      "init_time_us": 2107,
+      "iterations_per_worker": 20,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 7997.084263077682,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 22208,
+        "peak_rss_kb": 22208
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.040014584,
+      "warm": {
+        "max_us": 2622,
+        "mean_us": 1512,
+        "min_us": 934,
+        "p50_us": 1479,
+        "p95_us": 2047,
+        "p999_us": 2622,
+        "p99_us": 2352,
+        "samples": 320
+      },
+      "workload": "rows_1000"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 552,
+      "init_time_us": 2112,
+      "iterations_per_worker": 20,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 8658.35033019363,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 22208,
+        "peak_rss_kb": 22208
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.073917083,
+      "warm": {
+        "max_us": 4396,
+        "mean_us": 2771,
+        "min_us": 983,
+        "p50_us": 2791,
+        "p95_us": 3497,
+        "p999_us": 4378,
+        "p99_us": 3743,
+        "samples": 640
+      },
+      "workload": "rows_1000"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 836,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
       "notes": [
         "reqwest http1_only → POST /sql (Neon-compatible)"
       ],
-      "qps": 2848.660035897674,
+      "qps": 2668.47518124617,
       "resources": {
-        "gateway_cpu_jiffies": 6,
-        "gateway_rss_kb": 9572
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 22224,
+        "peak_rss_kb": 22224
       },
       "transport": "httpgres_http1_neon",
-      "wall_secs": 0.035104224,
+      "wall_secs": 0.007494917,
       "warm": {
-        "max_us": 566,
-        "mean_us": 345,
-        "min_us": 307,
-        "p50_us": 338,
-        "p95_us": 410,
-        "p999_us": 566,
-        "p99_us": 460,
-        "samples": 100
+        "max_us": 391,
+        "mean_us": 352,
+        "min_us": 325,
+        "p50_us": 352,
+        "p95_us": 378,
+        "p999_us": 391,
+        "p99_us": 391,
+        "samples": 20
+      },
+      "workload": "rows_1000"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 562,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 6769.382455469944,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 22224,
+        "peak_rss_kb": 22224
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.011817917,
+      "warm": {
+        "max_us": 798,
+        "mean_us": 530,
+        "min_us": 353,
+        "p50_us": 512,
+        "p95_us": 747,
+        "p999_us": 798,
+        "p99_us": 792,
+        "samples": 80
+      },
+      "workload": "rows_1000"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 532,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 9218.05009434098,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 22240,
+        "peak_rss_kb": 22240
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.0347145,
+      "warm": {
+        "max_us": 12698,
+        "mean_us": 1415,
+        "min_us": 316,
+        "p50_us": 1020,
+        "p95_us": 3970,
+        "p999_us": 12698,
+        "p99_us": 6354,
+        "samples": 320
+      },
+      "workload": "rows_1000"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 538,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 9307.94010922286,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 22256,
+        "peak_rss_kb": 22256
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.0687585,
+      "warm": {
+        "max_us": 24943,
+        "mean_us": 2582,
+        "min_us": 320,
+        "p50_us": 1066,
+        "p95_us": 9781,
+        "p999_us": 22672,
+        "p99_us": 19950,
+        "samples": 640
+      },
+      "workload": "rows_1000"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 624,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 2607.235940121698,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 22656,
+        "peak_rss_kb": 22656
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.007670959,
+      "warm": {
+        "max_us": 386,
+        "mean_us": 362,
+        "min_us": 344,
+        "p50_us": 364,
+        "p95_us": 379,
+        "p999_us": 386,
+        "p99_us": 386,
+        "samples": 20
+      },
+      "workload": "rows_1000"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 538,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 5675.436137757875,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24128,
+        "peak_rss_kb": 24128
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.014095833,
+      "warm": {
+        "max_us": 986,
+        "mean_us": 642,
+        "min_us": 395,
+        "p50_us": 642,
+        "p95_us": 837,
+        "p999_us": 986,
+        "p99_us": 965,
+        "samples": 80
+      },
+      "workload": "rows_1000"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 660,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 8496.280262124052,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 25536,
+        "peak_rss_kb": 25536
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.037663541,
+      "warm": {
+        "max_us": 12819,
+        "mean_us": 1473,
+        "min_us": 341,
+        "p50_us": 1081,
+        "p95_us": 3687,
+        "p999_us": 12819,
+        "p99_us": 9315,
+        "samples": 320
+      },
+      "workload": "rows_1000"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 621,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 8700.838985196679,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 25824,
+        "peak_rss_kb": 25824
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.073556125,
+      "warm": {
+        "max_us": 30624,
+        "mean_us": 2762,
+        "min_us": 356,
+        "p50_us": 1186,
+        "p95_us": 10498,
+        "p999_us": 28458,
+        "p99_us": 19231,
+        "samples": 640
+      },
+      "workload": "rows_1000"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 1515,
+      "init_time_us": 2290,
+      "iterations_per_worker": 20,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 733.5400669303963,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 25824,
+        "peak_rss_kb": 25824
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.027265041,
+      "warm": {
+        "max_us": 1332,
+        "mean_us": 1198,
+        "min_us": 1106,
+        "p50_us": 1184,
+        "p95_us": 1325,
+        "p999_us": 1332,
+        "p99_us": 1332,
+        "samples": 20
+      },
+      "workload": "rows_10000"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 1298,
+      "init_time_us": 2134,
+      "iterations_per_worker": 20,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 1275.1332346869012,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 25824,
+        "peak_rss_kb": 25824
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.062738542,
+      "warm": {
+        "max_us": 3912,
+        "mean_us": 2736,
+        "min_us": 1770,
+        "p50_us": 2765,
+        "p95_us": 3488,
+        "p999_us": 3912,
+        "p99_us": 3883,
+        "samples": 80
+      },
+      "workload": "rows_10000"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 1292,
+      "init_time_us": 2159,
+      "iterations_per_worker": 20,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 1387.958161736162,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 25824,
+        "peak_rss_kb": 25824
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.2305545,
+      "warm": {
+        "max_us": 17432,
+        "mean_us": 9993,
+        "min_us": 1405,
+        "p50_us": 10020,
+        "p95_us": 13151,
+        "p999_us": 17432,
+        "p99_us": 15028,
+        "samples": 320
+      },
+      "workload": "rows_10000"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 1245,
+      "init_time_us": 2167,
+      "iterations_per_worker": 20,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 1158.9485033347178,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 25824,
+        "peak_rss_kb": 25824
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.552224709,
+      "warm": {
+        "max_us": 45364,
+        "mean_us": 24339,
+        "min_us": 2591,
+        "p50_us": 23709,
+        "p95_us": 35063,
+        "p999_us": 45074,
+        "p99_us": 41241,
+        "samples": 640
+      },
+      "workload": "rows_10000"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 2120,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 666.4787418774152,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 25968,
+        "peak_rss_kb": 25968
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.030008459,
+      "warm": {
+        "max_us": 1814,
+        "mean_us": 1427,
+        "min_us": 1324,
+        "p50_us": 1418,
+        "p95_us": 1554,
+        "p999_us": 1814,
+        "p99_us": 1814,
+        "samples": 20
+      },
+      "workload": "rows_10000"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 1781,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 1223.5315709380664,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 26720,
+        "peak_rss_kb": 26720
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.0653845,
+      "warm": {
+        "max_us": 4492,
+        "mean_us": 3018,
+        "min_us": 1952,
+        "p50_us": 3020,
+        "p95_us": 3840,
+        "p999_us": 4492,
+        "p99_us": 4311,
+        "samples": 80
+      },
+      "workload": "rows_10000"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 1641,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 1168.2244781886247,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 27120,
+        "peak_rss_kb": 27120
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.273919958,
+      "warm": {
+        "max_us": 152589,
+        "mean_us": 10324,
+        "min_us": 1287,
+        "p50_us": 7230,
+        "p95_us": 23836,
+        "p999_us": 152589,
+        "p99_us": 92275,
+        "samples": 320
+      },
+      "workload": "rows_10000"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 1675,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 1301.3029804413145,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 27136,
+        "peak_rss_kb": 27136
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.49181475,
+      "warm": {
+        "max_us": 298285,
+        "mean_us": 13325,
+        "min_us": 1552,
+        "p50_us": 6790,
+        "p95_us": 49934,
+        "p999_us": 293513,
+        "p99_us": 138443,
+        "samples": 640
+      },
+      "workload": "rows_10000"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 2712,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 516.2233912330349,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 30560,
+        "peak_rss_kb": 30560
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.038742917,
+      "warm": {
+        "max_us": 2018,
+        "mean_us": 1838,
+        "min_us": 1720,
+        "p50_us": 1827,
+        "p95_us": 1956,
+        "p999_us": 2018,
+        "p99_us": 2018,
+        "samples": 20
+      },
+      "workload": "rows_10000"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 2481,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 802.14406691935,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 56640,
+        "peak_rss_kb": 56640
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.099732708,
+      "warm": {
+        "max_us": 6767,
+        "mean_us": 4667,
+        "min_us": 3536,
+        "p50_us": 4657,
+        "p95_us": 5341,
+        "p999_us": 6767,
+        "p99_us": 6509,
+        "samples": 80
+      },
+      "workload": "rows_10000"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 2669,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 928.7225982828018,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97184,
+        "peak_rss_kb": 97184
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.344559291,
+      "warm": {
+        "max_us": 250213,
+        "mean_us": 13086,
+        "min_us": 1775,
+        "p50_us": 8647,
+        "p95_us": 37341,
+        "p999_us": 250213,
+        "p99_us": 87130,
+        "samples": 320
+      },
+      "workload": "rows_10000"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 2690,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 932.4653477700979,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97248,
+        "peak_rss_kb": 97248
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.686352583,
+      "warm": {
+        "max_us": 326489,
+        "mean_us": 22419,
+        "min_us": 2708,
+        "p50_us": 9844,
+        "p95_us": 107098,
+        "p999_us": 254258,
+        "p99_us": 220238,
+        "samples": 640
+      },
+      "workload": "rows_10000"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 2038,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 809.4721680904573,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97344,
+        "peak_rss_kb": 97344
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.049414917,
+      "warm": {
+        "max_us": 1439,
+        "mean_us": 1201,
+        "min_us": 1133,
+        "p50_us": 1193,
+        "p95_us": 1260,
+        "p999_us": 1439,
+        "p99_us": 1439,
+        "samples": 40
       },
       "workload": "batch_10"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 1474,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 2060.646341558751,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97344,
+        "peak_rss_kb": 97344
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.077645541,
+      "warm": {
+        "max_us": 2432,
+        "mean_us": 1853,
+        "min_us": 1383,
+        "p50_us": 1853,
+        "p95_us": 2067,
+        "p999_us": 2432,
+        "p99_us": 2192,
+        "samples": 160
+      },
+      "workload": "batch_10"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 1610,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 2338.1885221270104,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97360,
+        "peak_rss_kb": 97360
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.273716167,
+      "warm": {
+        "max_us": 60771,
+        "mean_us": 5690,
+        "min_us": 1177,
+        "p50_us": 3604,
+        "p95_us": 19360,
+        "p999_us": 60502,
+        "p99_us": 40913,
+        "samples": 640
+      },
+      "workload": "batch_10"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 1649,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 2497.1263099688076,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97408,
+        "peak_rss_kb": 97408
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.512589209,
+      "warm": {
+        "max_us": 234489,
+        "mean_us": 10358,
+        "min_us": 1192,
+        "p50_us": 3571,
+        "p95_us": 51566,
+        "p999_us": 210174,
+        "p99_us": 96751,
+        "samples": 1280
+      },
+      "workload": "batch_10"
+    },
+    {
+      "concurrency": 64,
+      "errors": 25,
+      "expect_error": false,
+      "first_query_us": 1471,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 2393.9665928038967,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97440,
+        "peak_rss_kb": 97440
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.651638166,
+      "warm": {
+        "max_us": 216257,
+        "mean_us": 12837,
+        "min_us": 1150,
+        "p50_us": 3697,
+        "p95_us": 66187,
+        "p999_us": 206716,
+        "p99_us": 136295,
+        "samples": 1560
+      },
+      "workload": "batch_10"
+    },
+    {
+      "concurrency": 128,
+      "errors": 88,
+      "expect_error": false,
+      "first_query_us": 2371,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 2538.5267726194115,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97472,
+        "peak_rss_kb": 97472
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.630286833,
+      "warm": {
+        "max_us": 245411,
+        "mean_us": 12694,
+        "min_us": 1068,
+        "p50_us": 3560,
+        "p95_us": 64631,
+        "p999_us": 224197,
+        "p99_us": 128505,
+        "samples": 1600
+      },
+      "workload": "batch_10"
+    },
+    {
+      "concurrency": 256,
+      "errors": 217,
+      "expect_error": false,
+      "first_query_us": 1701,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 2551.4618070504503,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97504,
+        "peak_rss_kb": 97504
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.611414208,
+      "warm": {
+        "max_us": 266516,
+        "mean_us": 11807,
+        "min_us": 1089,
+        "p50_us": 3449,
+        "p95_us": 60999,
+        "p999_us": 194665,
+        "p99_us": 137703,
+        "samples": 1560
+      },
+      "workload": "batch_10"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 1699,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 818.9162781352506,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97504,
+        "peak_rss_kb": 97504
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.048845042,
+      "warm": {
+        "max_us": 1252,
+        "mean_us": 1186,
+        "min_us": 1139,
+        "p50_us": 1181,
+        "p95_us": 1250,
+        "p999_us": 1252,
+        "p99_us": 1252,
+        "samples": 40
+      },
+      "workload": "batch_10"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 1463,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 2091.9100282571285,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97504,
+        "peak_rss_kb": 97504
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.076485125,
+      "warm": {
+        "max_us": 2209,
+        "mean_us": 1844,
+        "min_us": 1115,
+        "p50_us": 1833,
+        "p95_us": 2119,
+        "p999_us": 2209,
+        "p99_us": 2189,
+        "samples": 160
+      },
+      "workload": "batch_10"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 1624,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 2644.122317908189,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97552,
+        "peak_rss_kb": 97552
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.242046291,
+      "warm": {
+        "max_us": 106519,
+        "mean_us": 5233,
+        "min_us": 1127,
+        "p50_us": 3269,
+        "p95_us": 16617,
+        "p999_us": 58560,
+        "p99_us": 35767,
+        "samples": 640
+      },
+      "workload": "batch_10"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 1466,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 2516.022651421703,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97584,
+        "peak_rss_kb": 97584
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.508739458,
+      "warm": {
+        "max_us": 242121,
+        "mean_us": 9683,
+        "min_us": 1146,
+        "p50_us": 3485,
+        "p95_us": 46460,
+        "p999_us": 227102,
+        "p99_us": 106335,
+        "samples": 1280
+      },
+      "workload": "batch_10"
+    },
+    {
+      "concurrency": 64,
+      "errors": 25,
+      "expect_error": false,
+      "first_query_us": 1516,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed"
+      ],
+      "qps": 2622.739699599633,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97632,
+        "peak_rss_kb": 97632
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.594797875,
+      "warm": {
+        "max_us": 268479,
+        "mean_us": 11695,
+        "min_us": 1259,
+        "p50_us": 3405,
+        "p95_us": 64331,
+        "p999_us": 209224,
+        "p99_us": 116580,
+        "samples": 1560
+      },
+      "workload": "batch_10"
+    },
+    {
+      "concurrency": 128,
+      "errors": 88,
+      "expect_error": false,
+      "first_query_us": 1471,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed"
+      ],
+      "qps": 2519.1458350480907,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97664,
+        "peak_rss_kb": 97664
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.635135917,
+      "warm": {
+        "max_us": 340726,
+        "mean_us": 12027,
+        "min_us": 1080,
+        "p50_us": 3520,
+        "p95_us": 60160,
+        "p999_us": 262675,
+        "p99_us": 128186,
+        "samples": 1600
+      },
+      "workload": "batch_10"
+    },
+    {
+      "concurrency": 256,
+      "errors": 216,
+      "expect_error": false,
+      "first_query_us": 1621,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed"
+      ],
+      "qps": 2584.348353243457,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97696,
+        "peak_rss_kb": 97696
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.619111583,
+      "warm": {
+        "max_us": 280187,
+        "mean_us": 11731,
+        "min_us": 1146,
+        "p50_us": 3438,
+        "p95_us": 59495,
+        "p999_us": 260272,
+        "p99_us": 113773,
+        "samples": 1600
+      },
+      "workload": "batch_10"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 7679,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 192.18611426304346,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97808,
+        "peak_rss_kb": 97808
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.104065791,
+      "warm": {
+        "max_us": 5128,
+        "mean_us": 4943,
+        "min_us": 4834,
+        "p50_us": 4936,
+        "p95_us": 5109,
+        "p999_us": 5128,
+        "p99_us": 5128,
+        "samples": 20
+      },
+      "workload": "batch_50"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 5284,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 490.53121464726206,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 97888,
+        "peak_rss_kb": 97888
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.1630885,
+      "warm": {
+        "max_us": 8082,
+        "mean_us": 7571,
+        "min_us": 6600,
+        "p50_us": 7595,
+        "p95_us": 7881,
+        "p999_us": 8082,
+        "p99_us": 8002,
+        "samples": 80
+      },
+      "workload": "batch_50"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 5321,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 488.36502156162857,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 98080,
+        "peak_rss_kb": 98080
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.655247583,
+      "warm": {
+        "max_us": 364179,
+        "mean_us": 21543,
+        "min_us": 4931,
+        "p50_us": 13497,
+        "p95_us": 51318,
+        "p999_us": 364179,
+        "p99_us": 217991,
+        "samples": 320
+      },
+      "workload": "batch_50"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 5602,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 568.8233053314566,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 98160,
+        "peak_rss_kb": 98160
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 1.125129709,
+      "warm": {
+        "max_us": 723491,
+        "mean_us": 32783,
+        "min_us": 3992,
+        "p50_us": 14392,
+        "p95_us": 123961,
+        "p999_us": 666852,
+        "p99_us": 500472,
+        "samples": 640
+      },
+      "workload": "batch_50"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 4664,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 214.44271698922427,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 98176,
+        "peak_rss_kb": 98176
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.093265,
+      "warm": {
+        "max_us": 5397,
+        "mean_us": 4442,
+        "min_us": 3906,
+        "p50_us": 4149,
+        "p95_us": 5007,
+        "p999_us": 5397,
+        "p99_us": 5397,
+        "samples": 20
+      },
+      "workload": "batch_50"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 5524,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 390.2028987763637,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 98208,
+        "peak_rss_kb": 98208
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.205021542,
+      "warm": {
+        "max_us": 11982,
+        "mean_us": 9805,
+        "min_us": 7388,
+        "p50_us": 9532,
+        "p95_us": 11778,
+        "p999_us": 11982,
+        "p99_us": 11939,
+        "samples": 80
+      },
+      "workload": "batch_50"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 6638,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 523.1482190743917,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 98304,
+        "peak_rss_kb": 98304
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.611681333,
+      "warm": {
+        "max_us": 359154,
+        "mean_us": 20287,
+        "min_us": 5730,
+        "p50_us": 14468,
+        "p95_us": 29013,
+        "p999_us": 359154,
+        "p99_us": 174562,
+        "samples": 320
+      },
+      "workload": "batch_50"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 6561,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 513.8246942542356,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 98400,
+        "peak_rss_kb": 98400
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 1.245561,
+      "warm": {
+        "max_us": 903189,
+        "mean_us": 36387,
+        "min_us": 5315,
+        "p50_us": 15374,
+        "p95_us": 147634,
+        "p999_us": 865248,
+        "p99_us": 536976,
+        "samples": 640
+      },
+      "workload": "batch_50"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 13132,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 81.09032691249043,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 98528,
+        "peak_rss_kb": 98528
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.246638542,
+      "warm": {
+        "max_us": 15259,
+        "mean_us": 11685,
+        "min_us": 10091,
+        "p50_us": 11727,
+        "p95_us": 12731,
+        "p999_us": 15259,
+        "p99_us": 15259,
+        "samples": 20
+      },
+      "workload": "batch_100"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 11039,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 130.12909416120922,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19968,
+        "peak_rss_kb": 98528
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.614774125,
+      "warm": {
+        "max_us": 133422,
+        "mean_us": 29687,
+        "min_us": 15626,
+        "p50_us": 18669,
+        "p95_us": 53021,
+        "p999_us": 133422,
+        "p99_us": 131691,
+        "samples": 80
+      },
+      "workload": "batch_100"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 10333,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 256.0329856512602,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19888,
+        "peak_rss_kb": 19968
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 1.249838958,
+      "warm": {
+        "max_us": 757684,
+        "mean_us": 45677,
+        "min_us": 10298,
+        "p50_us": 29625,
+        "p95_us": 110871,
+        "p999_us": 757684,
+        "p99_us": 475524,
+        "samples": 320
+      },
+      "workload": "batch_100"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 9628,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 207.09522531499726,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 18096,
+        "peak_rss_kb": 19888
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 3.090365792,
+      "warm": {
+        "max_us": 1782847,
+        "mean_us": 95284,
+        "min_us": 10984,
+        "p50_us": 36236,
+        "p95_us": 377105,
+        "p999_us": 1763792,
+        "p99_us": 1316612,
+        "samples": 640
+      },
+      "workload": "batch_100"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 12667,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 86.96405244796786,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 18176,
+        "peak_rss_kb": 18176
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.229980083,
+      "warm": {
+        "max_us": 11257,
+        "mean_us": 10890,
+        "min_us": 10660,
+        "p50_us": 10857,
+        "p95_us": 11067,
+        "p999_us": 11257,
+        "p99_us": 11257,
+        "samples": 20
+      },
+      "workload": "batch_100"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 17179,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 153.71005630193775,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 18288,
+        "peak_rss_kb": 18288
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.520460417,
+      "warm": {
+        "max_us": 39074,
+        "mean_us": 24848,
+        "min_us": 16962,
+        "p50_us": 24779,
+        "p95_us": 36934,
+        "p999_us": 39074,
+        "p99_us": 37807,
+        "samples": 80
+      },
+      "workload": "batch_100"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 11741,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 209.98405269549804,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 18704,
+        "peak_rss_kb": 18704
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 1.52392525,
+      "warm": {
+        "max_us": 723387,
+        "mean_us": 56166,
+        "min_us": 12511,
+        "p50_us": 34439,
+        "p95_us": 178091,
+        "p999_us": 723387,
+        "p99_us": 467213,
+        "samples": 320
+      },
+      "workload": "batch_100"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 11330,
+      "init_time_us": 0,
+      "iterations_per_worker": 20,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 243.57089003184123,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19056,
+        "peak_rss_kb": 19056
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 2.627571792,
+      "warm": {
+        "max_us": 1194312,
+        "mean_us": 73494,
+        "min_us": 11299,
+        "p50_us": 33758,
+        "p95_us": 355841,
+        "p999_us": 1151195,
+        "p99_us": 900052,
+        "samples": 640
+      },
+      "workload": "batch_100"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 566,
+      "init_time_us": 3070,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 3456.8808132312115,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19056,
+        "peak_rss_kb": 19056
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.011571125,
+      "warm": {
+        "max_us": 264,
+        "mean_us": 219,
+        "min_us": 190,
+        "p50_us": 219,
+        "p95_us": 254,
+        "p999_us": 264,
+        "p99_us": 264,
+        "samples": 40
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 389,
+      "init_time_us": 2377,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 8300.854080064331,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19056,
+        "peak_rss_kb": 19056
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.019275125,
+      "warm": {
+        "max_us": 697,
+        "mean_us": 365,
+        "min_us": 247,
+        "p50_us": 353,
+        "p95_us": 488,
+        "p999_us": 697,
+        "p99_us": 548,
+        "samples": 160
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 430,
+      "init_time_us": 2544,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 13326.889504614323,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19056,
+        "peak_rss_kb": 19056
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.048023209,
+      "warm": {
+        "max_us": 2473,
+        "mean_us": 895,
+        "min_us": 307,
+        "p50_us": 864,
+        "p95_us": 1248,
+        "p999_us": 1985,
+        "p99_us": 1637,
+        "samples": 640
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 439,
+      "init_time_us": 2424,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 16498.20283014296,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19056,
+        "peak_rss_kb": 19056
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.077584208,
+      "warm": {
+        "max_us": 5220,
+        "mean_us": 1461,
+        "min_us": 656,
+        "p50_us": 1402,
+        "p95_us": 2120,
+        "p999_us": 3855,
+        "p99_us": 2982,
+        "samples": 1280
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 64,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 385,
+      "init_time_us": 2452,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 17391.712911299233,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19056,
+        "peak_rss_kb": 19056
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.147196542,
+      "warm": {
+        "max_us": 15880,
+        "mean_us": 2748,
+        "min_us": 495,
+        "p50_us": 2617,
+        "p95_us": 3996,
+        "p999_us": 8859,
+        "p99_us": 5921,
+        "samples": 2560
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 128,
+      "errors": 39,
+      "expect_error": false,
+      "first_query_us": 366,
+      "init_time_us": 2364,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false",
+        "db error: FATAL: sorry, too many clients already",
+        "db error: FATAL: sorry, too many clients already",
+        "db error: FATAL: sorry, too many clients already"
+      ],
+      "qps": 15398.859129670844,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19056,
+        "peak_rss_kb": 19056
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.231185958,
+      "warm": {
+        "max_us": 15260,
+        "mean_us": 4229,
+        "min_us": 195,
+        "p50_us": 3881,
+        "p95_us": 7797,
+        "p999_us": 13431,
+        "p99_us": 10357,
+        "samples": 3560
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 256,
+      "errors": 105,
+      "expect_error": false,
+      "first_query_us": 362,
+      "init_time_us": 2329,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute"
+      ],
+      "qps": 14857.736874242304,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19056,
+        "peak_rss_kb": 19056
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.406522208,
+      "warm": {
+        "max_us": 26506,
+        "mean_us": 4018,
+        "min_us": 397,
+        "p50_us": 3544,
+        "p95_us": 7996,
+        "p999_us": 18485,
+        "p99_us": 12714,
+        "samples": 6040
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 1,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 988,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 5700.9828779530735,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19120,
+        "peak_rss_kb": 19120
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.007016334,
+      "warm": {
+        "max_us": 254,
+        "mean_us": 168,
+        "min_us": 146,
+        "p50_us": 163,
+        "p95_us": 189,
+        "p999_us": 254,
+        "p99_us": 254,
+        "samples": 40
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 4,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 520,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 14601.926833760166,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19120,
+        "peak_rss_kb": 19120
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.010957458,
+      "warm": {
+        "max_us": 433,
+        "mean_us": 249,
+        "min_us": 135,
+        "p50_us": 240,
+        "p95_us": 353,
+        "p999_us": 433,
+        "p99_us": 403,
+        "samples": 160
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 414,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 18795.658766694658,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19136,
+        "peak_rss_kb": 19136
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.034050416,
+      "warm": {
+        "max_us": 3697,
+        "mean_us": 747,
+        "min_us": 119,
+        "p50_us": 586,
+        "p95_us": 1772,
+        "p999_us": 2967,
+        "p99_us": 2576,
+        "samples": 640
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 531,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)"
+      ],
+      "qps": 18558.580565524026,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19168,
+        "peak_rss_kb": 19168
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.068970792,
+      "warm": {
+        "max_us": 14285,
+        "mean_us": 1503,
+        "min_us": 146,
+        "p50_us": 788,
+        "p95_us": 4881,
+        "p999_us": 14266,
+        "p99_us": 7611,
+        "samples": 1280
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 64,
+      "errors": 25,
+      "expect_error": false,
+      "first_query_us": 529,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 17425.96511697112,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 19376,
+        "peak_rss_kb": 19376
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.089521584,
+      "warm": {
+        "max_us": 22040,
+        "mean_us": 1893,
+        "min_us": 114,
+        "p50_us": 865,
+        "p95_us": 6315,
+        "p999_us": 15850,
+        "p99_us": 10375,
+        "samples": 1560
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 128,
+      "errors": 89,
+      "expect_error": false,
+      "first_query_us": 512,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 16828.804284976035,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 20704,
+        "peak_rss_kb": 20704
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.092698208,
+      "warm": {
+        "max_us": 20210,
+        "mean_us": 1932,
+        "min_us": 117,
+        "p50_us": 874,
+        "p95_us": 6548,
+        "p999_us": 15025,
+        "p99_us": 11180,
+        "samples": 1560
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 256,
+      "errors": 216,
+      "expect_error": false,
+      "first_query_us": 553,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 16446.72039186614,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24256,
+        "peak_rss_kb": 24256
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.097283833,
+      "warm": {
+        "max_us": 23286,
+        "mean_us": 1969,
+        "min_us": 147,
+        "p50_us": 884,
+        "p95_us": 6907,
+        "p999_us": 17231,
+        "p99_us": 11301,
+        "samples": 1600
+      },
+      "workload": "types_mixed"
     },
     {
       "concurrency": 1,
@@ -291,87 +5463,625 @@
       "expect_error": false,
       "first_query_us": 558,
       "init_time_us": 0,
-      "iterations_per_worker": 100,
+      "iterations_per_worker": 40,
       "notes": [
         "POST /v1/query with Basic auth"
       ],
-      "qps": 2635.187628784913,
+      "qps": 6067.270865723712,
       "resources": {
-        "gateway_cpu_jiffies": 9,
-        "gateway_rss_kb": 9620
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24288,
+        "peak_rss_kb": 24288
       },
       "transport": "httpgres_native_v1",
-      "wall_secs": 0.037947962,
+      "wall_secs": 0.00659275,
       "warm": {
-        "max_us": 676,
-        "mean_us": 371,
-        "min_us": 312,
-        "p50_us": 346,
-        "p95_us": 552,
-        "p999_us": 676,
-        "p99_us": 595,
-        "samples": 100
+        "max_us": 203,
+        "mean_us": 158,
+        "min_us": 144,
+        "p50_us": 155,
+        "p95_us": 187,
+        "p999_us": 203,
+        "p99_us": 203,
+        "samples": 40
       },
-      "workload": "batch_10"
+      "workload": "types_mixed"
     },
     {
-      "concurrency": 1,
+      "concurrency": 4,
       "errors": 0,
       "expect_error": false,
-      "first_query_us": 478,
+      "first_query_us": 357,
       "init_time_us": 0,
-      "iterations_per_worker": 100,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 15479.501753537308,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24288,
+        "peak_rss_kb": 24288
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.01033625,
+      "warm": {
+        "max_us": 484,
+        "mean_us": 247,
+        "min_us": 144,
+        "p50_us": 238,
+        "p95_us": 353,
+        "p999_us": 484,
+        "p99_us": 425,
+        "samples": 160
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 16,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 501,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 21639.80710140701,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24304,
+        "peak_rss_kb": 24304
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.029575125,
+      "warm": {
+        "max_us": 2996,
+        "mean_us": 669,
+        "min_us": 126,
+        "p50_us": 578,
+        "p95_us": 1391,
+        "p999_us": 2673,
+        "p99_us": 1998,
+        "samples": 640
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 515,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth"
+      ],
+      "qps": 21160.60985538872,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24336,
+        "peak_rss_kb": 24336
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.06048975,
+      "warm": {
+        "max_us": 12464,
+        "mean_us": 1325,
+        "min_us": 145,
+        "p50_us": 736,
+        "p95_us": 4189,
+        "p999_us": 11327,
+        "p99_us": 6461,
+        "samples": 1280
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 64,
+      "errors": 26,
+      "expect_error": false,
+      "first_query_us": 445,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "warmup failed"
+      ],
+      "qps": 19334.363651396336,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24432,
+        "peak_rss_kb": 24432
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.0786165,
+      "warm": {
+        "max_us": 14024,
+        "mean_us": 1707,
+        "min_us": 126,
+        "p50_us": 913,
+        "p95_us": 5685,
+        "p999_us": 10619,
+        "p99_us": 8270,
+        "samples": 1520
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 128,
+      "errors": 89,
+      "expect_error": false,
+      "first_query_us": 505,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error"
+      ],
+      "qps": 18081.628049389783,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24480,
+        "peak_rss_kb": 24480
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.086275417,
+      "warm": {
+        "max_us": 14828,
+        "mean_us": 1795,
+        "min_us": 146,
+        "p50_us": 879,
+        "p95_us": 6041,
+        "p999_us": 13855,
+        "p99_us": 10413,
+        "samples": 1560
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 256,
+      "errors": 218,
+      "expect_error": false,
+      "first_query_us": 637,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error"
+      ],
+      "qps": 17014.61593567884,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24528,
+        "peak_rss_kb": 24528
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.089334958,
+      "warm": {
+        "max_us": 16890,
+        "mean_us": 1816,
+        "min_us": 143,
+        "p50_us": 967,
+        "p95_us": 6044,
+        "p999_us": 13485,
+        "p99_us": 9550,
+        "samples": 1520
+      },
+      "workload": "types_mixed"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 376,
+      "init_time_us": 2725,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 18335.569484953994,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24528,
+        "peak_rss_kb": 24528
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.069809667,
+      "warm": {
+        "max_us": 3389,
+        "mean_us": 1306,
+        "min_us": 654,
+        "p50_us": 1268,
+        "p95_us": 1766,
+        "p999_us": 3345,
+        "p99_us": 2587,
+        "samples": 1280
+      },
+      "workload": "pool_saturation"
+    },
+    {
+      "concurrency": 64,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 357,
+      "init_time_us": 2448,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false"
+      ],
+      "qps": 16928.226725665416,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24528,
+        "peak_rss_kb": 24528
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.151226708,
+      "warm": {
+        "max_us": 10147,
+        "mean_us": 2834,
+        "min_us": 239,
+        "p50_us": 2763,
+        "p95_us": 4166,
+        "p999_us": 7069,
+        "p99_us": 5288,
+        "samples": 2560
+      },
+      "workload": "pool_saturation"
+    },
+    {
+      "concurrency": 128,
+      "errors": 39,
+      "expect_error": false,
+      "first_query_us": 392,
+      "init_time_us": 2341,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute",
+        "db error: FATAL: sorry, too many clients already"
+      ],
+      "qps": 13104.879358137145,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24528,
+        "peak_rss_kb": 24528
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.271654542,
+      "warm": {
+        "max_us": 28320,
+        "mean_us": 4884,
+        "min_us": 243,
+        "p50_us": 4535,
+        "p95_us": 8748,
+        "p999_us": 22961,
+        "p99_us": 13711,
+        "samples": 3560
+      },
+      "workload": "pool_saturation"
+    },
+    {
+      "concurrency": 256,
+      "errors": 167,
+      "expect_error": false,
+      "first_query_us": 357,
+      "init_time_us": 2361,
+      "iterations_per_worker": 40,
+      "notes": [
+        "libpq/tokio-postgres via 127.0.0.1:5432 prepared=false",
+        "db error: FATAL: sorry, too many clients already",
+        "db error: FATAL: sorry, too many clients already",
+        "db error: FATAL: sorry, too many clients already"
+      ],
+      "qps": 12385.8487475221,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24528,
+        "peak_rss_kb": 24528
+      },
+      "transport": "direct_postgres",
+      "wall_secs": 0.287424792,
+      "warm": {
+        "max_us": 22090,
+        "mean_us": 5311,
+        "min_us": 586,
+        "p50_us": 4458,
+        "p95_us": 13231,
+        "p999_us": 21793,
+        "p99_us": 19242,
+        "samples": 3560
+      },
+      "workload": "pool_saturation"
+    },
+    {
+      "concurrency": 32,
+      "errors": 0,
+      "expect_error": false,
+      "first_query_us": 727,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
       "notes": [
         "reqwest http1_only → POST /sql (Neon-compatible)"
       ],
-      "qps": 12459.123174255663,
+      "qps": 17593.141423773075,
       "resources": {
-        "gateway_cpu_jiffies": 9,
-        "gateway_rss_kb": 9620
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24560,
+        "peak_rss_kb": 24560
       },
       "transport": "httpgres_http1_neon",
-      "wall_secs": 0.008026247,
+      "wall_secs": 0.072755625,
       "warm": {
-        "max_us": 137,
-        "mean_us": 78,
-        "min_us": 71,
-        "p50_us": 75,
-        "p95_us": 91,
-        "p999_us": 137,
-        "p99_us": 120,
-        "samples": 100
+        "max_us": 12188,
+        "mean_us": 1604,
+        "min_us": 121,
+        "p50_us": 808,
+        "p95_us": 5178,
+        "p999_us": 11886,
+        "p99_us": 8755,
+        "samples": 1280
       },
-      "workload": "types_mixed"
+      "workload": "pool_saturation"
     },
     {
-      "concurrency": 1,
+      "concurrency": 64,
+      "errors": 31,
+      "expect_error": false,
+      "first_query_us": 542,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 11402.344456775292,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24592,
+        "peak_rss_kb": 24592
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.115765666,
+      "warm": {
+        "max_us": 25960,
+        "mean_us": 2470,
+        "min_us": 230,
+        "p50_us": 1191,
+        "p95_us": 8180,
+        "p999_us": 25438,
+        "p99_us": 15122,
+        "samples": 1320
+      },
+      "workload": "pool_saturation"
+    },
+    {
+      "concurrency": 128,
+      "errors": 89,
+      "expect_error": false,
+      "first_query_us": 1077,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "HTTP error",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 16441.21475282847,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24592,
+        "peak_rss_kb": 24592
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.0948835,
+      "warm": {
+        "max_us": 16848,
+        "mean_us": 1974,
+        "min_us": 151,
+        "p50_us": 980,
+        "p95_us": 6734,
+        "p999_us": 15712,
+        "p99_us": 10261,
+        "samples": 1560
+      },
+      "workload": "pool_saturation"
+    },
+    {
+      "concurrency": 256,
+      "errors": 217,
+      "expect_error": false,
+      "first_query_us": 560,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "reqwest http1_only → POST /sql (Neon-compatible)",
+        "warmup HTTP failed",
+        "warmup HTTP failed",
+        "HTTP error",
+        "warmup HTTP failed",
+        "warmup HTTP failed"
+      ],
+      "qps": 15821.935716266282,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24640,
+        "peak_rss_kb": 24640
+      },
+      "transport": "httpgres_http1_neon",
+      "wall_secs": 0.098597291,
+      "warm": {
+        "max_us": 18219,
+        "mean_us": 2016,
+        "min_us": 147,
+        "p50_us": 985,
+        "p95_us": 6758,
+        "p999_us": 14544,
+        "p99_us": 9921,
+        "samples": 1560
+      },
+      "workload": "pool_saturation"
+    },
+    {
+      "concurrency": 32,
       "errors": 0,
       "expect_error": false,
-      "first_query_us": 226,
+      "first_query_us": 633,
       "init_time_us": 0,
-      "iterations_per_worker": 100,
+      "iterations_per_worker": 40,
       "notes": [
         "POST /v1/query with Basic auth"
       ],
-      "qps": 13303.428998734711,
+      "qps": 15997.825295623878,
       "resources": {
-        "gateway_cpu_jiffies": 9,
-        "gateway_rss_kb": 9632
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24640,
+        "peak_rss_kb": 24640
       },
       "transport": "httpgres_native_v1",
-      "wall_secs": 0.007516859,
+      "wall_secs": 0.080010875,
       "warm": {
-        "max_us": 128,
-        "mean_us": 73,
-        "min_us": 68,
-        "p50_us": 71,
-        "p95_us": 80,
-        "p999_us": 128,
-        "p99_us": 110,
-        "samples": 100
+        "max_us": 21123,
+        "mean_us": 1801,
+        "min_us": 145,
+        "p50_us": 856,
+        "p95_us": 5913,
+        "p999_us": 18146,
+        "p99_us": 13006,
+        "samples": 1280
       },
-      "workload": "types_mixed"
+      "workload": "pool_saturation"
+    },
+    {
+      "concurrency": 64,
+      "errors": 26,
+      "expect_error": false,
+      "first_query_us": 527,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed"
+      ],
+      "qps": 18393.391689998745,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24688,
+        "peak_rss_kb": 24688
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.082638375,
+      "warm": {
+        "max_us": 23055,
+        "mean_us": 1732,
+        "min_us": 143,
+        "p50_us": 909,
+        "p95_us": 5613,
+        "p999_us": 14312,
+        "p99_us": 8855,
+        "samples": 1520
+      },
+      "workload": "pool_saturation"
+    },
+    {
+      "concurrency": 128,
+      "errors": 89,
+      "expect_error": false,
+      "first_query_us": 595,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed",
+        "warmup failed"
+      ],
+      "qps": 16708.4078754138,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24720,
+        "peak_rss_kb": 24720
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.093366167,
+      "warm": {
+        "max_us": 17852,
+        "mean_us": 1951,
+        "min_us": 161,
+        "p50_us": 974,
+        "p95_us": 6356,
+        "p999_us": 12904,
+        "p99_us": 10764,
+        "samples": 1560
+      },
+      "workload": "pool_saturation"
+    },
+    {
+      "concurrency": 256,
+      "errors": 219,
+      "expect_error": false,
+      "first_query_us": 533,
+      "init_time_us": 0,
+      "iterations_per_worker": 40,
+      "notes": [
+        "POST /v1/query with Basic auth",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error",
+        "HTTP error"
+      ],
+      "qps": 16494.485414294333,
+      "resources": {
+        "gateway_cpu_jiffies": null,
+        "gateway_rss_kb": 24752,
+        "peak_rss_kb": 24752
+      },
+      "transport": "httpgres_native_v1",
+      "wall_secs": 0.089726958,
+      "warm": {
+        "max_us": 13237,
+        "mean_us": 1827,
+        "min_us": 145,
+        "p50_us": 978,
+        "p95_us": 5795,
+        "p999_us": 11954,
+        "p99_us": 8671,
+        "samples": 1480
+      },
+      "workload": "pool_saturation"
     }
   ],
-  "skipped": []
+  "skipped": [
+    "batch_10@any: batch not supported on direct_postgres",
+    "batch_50@any: batch not supported on direct_postgres",
+    "batch_100@any: batch not supported on direct_postgres"
+  ]
 }

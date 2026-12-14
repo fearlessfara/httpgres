@@ -1342,7 +1342,12 @@ async fn trusted_proxy_cidr_ignores_xff_from_untrusted_peer() {
 ///
 /// Each case dirties or stresses session state on one checkout and asserts the
 /// next request on the same identity does not observe leaked state.
-async fn neon_sql(client: &reqwest::Client, base: &str, cstr: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+async fn neon_sql(
+    client: &reqwest::Client,
+    base: &str,
+    cstr: &str,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
     let res = client
         .post(format!("{base}/sql"))
         .header("Neon-Connection-String", cstr)
@@ -1388,7 +1393,9 @@ async fn session_isolation_temp_table_does_not_leak() {
     assert_eq!(st, 200, "{body}");
     // After DISCARD ALL on recycle, temp relation must be gone.
     assert!(
-        body["rows"][0][0].is_null() || body["rows"][0][0] == json!(null) || body["rows"][0][0] == "",
+        body["rows"][0][0].is_null()
+            || body["rows"][0][0] == json!(null)
+            || body["rows"][0][0] == "",
         "temp table leaked across requests: {body}"
     );
 }
@@ -1420,7 +1427,10 @@ async fn session_isolation_advisory_lock_released() {
     )
     .await;
     assert_eq!(st, 200, "{body}");
-    assert_eq!(body["rows"][0][0], "t", "advisory lock leaked across requests: {body}");
+    assert_eq!(
+        body["rows"][0][0], "t",
+        "advisory lock leaked across requests: {body}"
+    );
     let _ = neon_sql(
         &client,
         &base,
@@ -1497,7 +1507,10 @@ async fn session_isolation_guc_reset_and_failed_txn() {
     )
     .await;
     assert_eq!(st, 200, "{body}");
-    assert_eq!(body["rows"][0][0], "httpgres", "GUC leaked after error: {body}");
+    assert_eq!(
+        body["rows"][0][0], "httpgres",
+        "GUC leaked after error: {body}"
+    );
     assert_eq!(body["rows"][0][1], "1");
 }
 

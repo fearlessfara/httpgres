@@ -17,7 +17,8 @@ OUT_MD="$RUN_DIR/sdk-cold-warm.md"
 
 curl -sf "${GATEWAY}/health" >/dev/null
 
-python3 - "$GATEWAY" "$CONN" "$ITERS" "$OUT_JSON" "$OUT_MD" "$ROOT" <<'PY'
+PYTHON="${PYTHON:-/usr/bin/python3}"
+"$PYTHON" - "$GATEWAY" "$CONN" "$ITERS" "$OUT_JSON" "$OUT_MD" "$ROOT" <<'PY'
 import json, os, statistics, subprocess, sys, time, urllib.request
 from pathlib import Path
 

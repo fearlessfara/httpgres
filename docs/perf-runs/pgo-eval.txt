@@ -1,0 +1,3 @@
+SKIP: llvm-profdata / rustup llvm-tools not installed
+Install: `rustup component add llvm-tools-preview` then re-run.
+Default release profile remains thin LTO without PGO (portable AMD64/ARM64).

@@ -98,7 +98,8 @@ for variant in "${VARIANTS[@]}"; do
   wait "$pid" 2>/dev/null || true
   # Remove from cleanup list by zeroing — keep simple: leave trap harmless.
 
-  python3 - "$json_out" "$variant" "$SUMMARY" <<'PY'
+  PYTHON="${PYTHON:-/usr/bin/python3}"
+"$PYTHON" - "$json_out" "$variant" "$SUMMARY" <<'PY'
 import json, sys
 path, variant, summary = sys.argv[1:4]
 with open(path) as f:
