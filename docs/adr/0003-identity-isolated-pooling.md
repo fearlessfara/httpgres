@@ -15,7 +15,7 @@ Pool key = `(database, username, credential_identity)` where `credential_identit
 - Credentials are validated against PostgreSQL before a new pool is inserted.
 - Failed authentication does not create a durable pool entry.
 - Maximum pool count and per-pool / global connection caps bound resource use.
-- On release: `ROLLBACK; DISCARD ALL` then restore timeouts before idle reuse.
+- On release: always `ROLLBACK`. Use light recycle (keep prepared-statement cache) when the checkout did not dirty session state; otherwise `DISCARD ALL` then restore timeouts.
 - Metrics label pools by opaque numeric `pool_id`, never by credential digest.
 
 ## Consequences

@@ -9,8 +9,7 @@ use axum::routing::post;
 use axum::Router;
 use httpgres_pool::{CancelOnDrop, ExecuteError, PoolError, QueryExecutor};
 use httpgres_protocol::{
-    neon_header_names, parse_connection_string, BatchOptions, NeonBatchResult, NeonHeaders,
-    NeonPayload,
+    neon_header_names, parse_connection_string, BatchOptions, NeonHeaders, NeonPayload,
 };
 use tracing::{info, info_span, warn, Instrument};
 
@@ -142,7 +141,7 @@ async fn handle_sql_inner(
                 &tls,
             )
             .await
-            .map(|r| serde_json::to_value(r).unwrap_or(serde_json::Value::Null))
+            .map(|r| r.json)
         }
         NeonPayload::Batch(batch) => {
             let options = BatchOptions {
@@ -162,9 +161,7 @@ async fn handle_sql_inner(
                 &tls,
             )
             .await
-            .map(|results| {
-                serde_json::to_value(NeonBatchResult { results }).unwrap_or(serde_json::Value::Null)
-            })
+            .map(|r| r.json)
         }
     };
     cancel_guard.disarm();
@@ -174,7 +171,7 @@ async fn handle_sql_inner(
         .record(elapsed.as_secs_f64());
 
     match result {
-        Ok(value) => {
+        Ok(body) => {
             info!(
                 database = %creds.database,
                 user = %creds.username,
@@ -182,12 +179,7 @@ async fn handle_sql_inner(
                 duration_ms = elapsed.as_millis() as u64,
                 "sql ok"
             );
-            (
-                StatusCode::OK,
-                [("content-type", "application/json")],
-                serde_json::to_vec(&value).unwrap_or_default(),
-            )
-                .into_response()
+            (StatusCode::OK, [("content-type", "application/json")], body).into_response()
         }
         Err(err) => neon_err_response(err),
     }

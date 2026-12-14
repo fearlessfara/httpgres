@@ -153,9 +153,9 @@ async fn handle_query_inner(
             &tls,
         )
         .await
-        .map(|results| {
+        .map(|batch| {
             serde_json::json!({
-                "results": results.iter().map(|r| {
+                "results": batch.results.iter().map(|r| {
                     serde_json::json!({
                         "rows": object_rows(r),
                         "rowCount": r.row_count,
@@ -179,10 +179,10 @@ async fn handle_query_inner(
         .await
         .map(|r| {
             serde_json::json!({
-                "rows": object_rows(&r),
-                "rowCount": r.row_count,
-                "command": r.command,
-                "fields": r.fields,
+                "rows": object_rows(&r.result),
+                "rowCount": r.result.row_count,
+                "command": r.result.command,
+                "fields": r.result.fields,
             })
         })
     } else {

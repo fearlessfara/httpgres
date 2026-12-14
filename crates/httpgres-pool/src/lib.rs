@@ -9,10 +9,14 @@ mod execute;
 mod manager;
 mod params;
 mod row;
+mod session;
 mod tls;
 
 pub use budget::{BudgetPermit, ConnectionBudget};
-pub use execute::{CancelOnDrop, ExecuteError, QueryExecutor, QueryOutcome};
+pub use execute::{
+    BatchResponse, CancelOnDrop, ExecuteError, QueryExecutor, QueryOutcome, QueryResponse,
+};
 pub use manager::{PoolConfig, PoolError, PoolManager, PooledClient, UpstreamConfig};
 pub use row::{encode_row_value, result_from_rows, result_from_rows_bounded};
+pub use session::sql_may_dirty_session;
 pub use tls::{cancel_with_tls, TlsConfigError, UpstreamSslMode, UpstreamTls};
