@@ -68,6 +68,7 @@ pub fn result_from_rows_bounded(
 }
 
 /// Single-pass protocol JSON encode + structured result (from an in-memory slice).
+#[allow(clippy::too_many_arguments)]
 pub fn result_from_rows_encoded(
     columns: &[Column],
     rows: &[Row],
@@ -112,6 +113,7 @@ impl From<String> for StreamEncodeError {
 }
 
 /// Encode protocol JSON incrementally from a PostgreSQL row stream (no `Vec<Row>`).
+#[allow(clippy::too_many_arguments)]
 pub async fn encode_from_row_stream<S>(
     columns: &[Column],
     stream: S,
