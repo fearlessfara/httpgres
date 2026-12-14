@@ -4,9 +4,9 @@ Spec §19 packaging pipelines for GHCR, Docker Hub, crates.io, npm, PyPI, and Gi
 
 ## Current version
 
-`0.4.0` across Cargo workspace, `@httpgres/client`, `@httpgres/drizzle`, and Python `httpgres`.
+`0.5.0` across Cargo workspace, `@httpgres/client`, `@httpgres/drizzle`, and Python `httpgres`.
 
-First public cut authorised for the v0.4 type-mapping milestone (tag `v0.4.0`).
+Public cuts: `v0.4.0` (type mapping) and `v0.5.0` (security hardening).
 
 ## Containers
 
@@ -44,7 +44,7 @@ Publishing that draft (non-prerelease) triggers `.github/workflows/release-sdks.
 ### Operator checklist
 
 1. Confirm licence headers and release notes.
-2. Bump lockstep versions; tag `vX.Y.Z` on `main`.
+2. Bump lockstep versions; tag `vX.Y.Z` on a commit that is an ancestor of `main` and whose manifests match the tag.
 3. Allow `release` workflow draft; verify artifacts.
 4. Publish the GitHub Release (not draft / not prerelease) → `release-sdks` publishes PyPI, crates.io, npm, and GHCR.
 5. Triage security workflow findings before subsequent cuts.
