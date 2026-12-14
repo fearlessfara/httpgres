@@ -34,7 +34,8 @@ fn bench_ws_buffer_copy(c: &mut Criterion) {
     let mut group = c.benchmark_group("ws_buffer_copy");
     group.warm_up_time(Duration::from_millis(300));
     group.measurement_time(Duration::from_secs(2));
-    for size in [4 * 1024usize, 16 * 1024, 64 * 1024, 256 * 1024] {
+    // Frame sizes from the Phase 10 brief (plus 256 KiB stress).
+    for size in [4 * 1024usize, 8 * 1024, 16 * 1024, 32 * 1024, 64 * 1024, 256 * 1024] {
         let src = vec![0xABu8; size];
         group.throughput(Throughput::Bytes(size as u64));
         group.bench_with_input(BenchmarkId::new("to_vec", size), &size, |b, _| {
@@ -42,6 +43,14 @@ fn bench_ws_buffer_copy(c: &mut Criterion) {
         });
         group.bench_with_input(BenchmarkId::new("bytes_copy", size), &size, |b, _| {
             b.iter(|| black_box(bytes::Bytes::copy_from_slice(&src[..])))
+        });
+        // Mimics gateway/bridge path: fill BytesMut then split().freeze().
+        group.bench_with_input(BenchmarkId::new("bytesmut_freeze", size), &size, |b, _| {
+            b.iter(|| {
+                let mut buf = bytes::BytesMut::with_capacity(size);
+                buf.extend_from_slice(&src[..]);
+                black_box(buf.split().freeze())
+            })
         });
     }
     group.finish();

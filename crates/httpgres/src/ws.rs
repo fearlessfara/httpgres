@@ -415,17 +415,21 @@ async fn pipe(
     let activity = Arc::clone(&last_activity);
     let out_tx_tcp = out_tx.clone();
     let tcp_to_ws = async {
-        // Reusable read buffer; each WS frame takes an owned Bytes copy of the
-        // filled prefix (no intermediate Vec via to_vec).
-        let mut tcp_buf = BytesMut::with_capacity(64 * 1024);
+        // Reusable BytesMut: read_buf fills, then split().freeze() transfers
+        // ownership into the WS frame without an extra copy_from_slice.
+        // Cap reserve so we do not retain oversized shared backing allocations.
+        const READ_CAP: usize = 64 * 1024;
+        let mut tcp_buf = BytesMut::with_capacity(READ_CAP);
         loop {
-            tcp_buf.resize(64 * 1024, 0);
-            let n = tcp_read.read(&mut tcp_buf[..]).await?;
+            if tcp_buf.capacity() < READ_CAP {
+                tcp_buf.reserve(READ_CAP - tcp_buf.capacity());
+            }
+            let n = tcp_read.read_buf(&mut tcp_buf).await?;
             if n == 0 {
                 let _ = out_tx_tcp.send(Message::Close(None)).await;
                 break;
             }
-            let frame: Bytes = Bytes::copy_from_slice(&tcp_buf[..n]);
+            let frame: Bytes = tcp_buf.split().freeze();
             out_tx_tcp
                 .send(Message::Binary(frame))
                 .await

@@ -118,4 +118,16 @@ Full tables: [`benchmarks-results.md`](benchmarks-results.md). Machine JSON: [`b
 
 ## CI
 
-Optional smoke job (`bench-smoke`) builds the harness, starts Postgres + gateway, and runs `--smoke` so regressions in the bench binary are caught without treating latency numbers as pass/fail gates.
+- `ci.yml` → `perf-regression`: loose smoke floors (`tests/benchmarks/ci-thresholds.json`) + artifact upload.
+- `perf-compare.yml`: manual / weekly / PRs labeled `perf-compare`. Runs a short suite (optional base-vs-head), writes compare JSON via `scripts/perf/compare-bench-results.py`, uploads `/tmp/perf-compare/` artifacts. Default warn-only on threshold breaches.
+
+```bash
+# Local compare of two harness JSON files:
+python3 scripts/perf/compare-bench-results.py \
+  --base /tmp/base.json --head /tmp/head.json \
+  --json-out /tmp/compare.json --md-out /tmp/compare.md --warn-only
+
+# Trigger meaningful CI compare:
+gh workflow run perf-compare.yml
+# or label a PR: perf-compare
+```

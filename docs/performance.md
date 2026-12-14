@@ -42,6 +42,8 @@ Preserve HTTP/WS APIs, Neon + native + SDK compatibility, auth/credential isolat
 
 [`tests/benchmarks/ci-thresholds.json`](../tests/benchmarks/ci-thresholds.json) holds **smoke-only** floors (QPS / p50 / success_rate) checked by the `perf-regression` job in `.github/workflows/ci.yml`. Floors are deliberately loose relative to lab `select_1` @ c=1 numbers in [`performance-results.json`](performance-results.json) so shared runners do not flap. They are not SLOs.
 
+Meaningful base-vs-head comparison lives in [`.github/workflows/perf-compare.yml`](../.github/workflows/perf-compare.yml): **manual / weekly schedule / PRs labeled `perf-compare`** only (not every tiny PR). Artifacts upload JSON + Markdown; breaches default to warn-only on shared runners.
+
 ```bash
 # Optional sustained window for extended runs (default empty/0 = iteration mode):
 HTTPGRES_BENCH_DURATION_SECS=30 ./scripts/perf/run-extended.sh
@@ -50,6 +52,14 @@ HTTPGRES_BENCH_DURATION_SECS=30 ./scripts/perf/run-extended.sh
 python3 scripts/perf/check-ci-thresholds.py \
   --results /tmp/perf-regression.json \
   --thresholds tests/benchmarks/ci-thresholds.json
+
+# Machine-readable base vs head comparison:
+python3 scripts/perf/compare-bench-results.py \
+  --base /tmp/base.json \
+  --head /tmp/head.json \
+  --json-out /tmp/compare.json \
+  --md-out /tmp/compare.md \
+  --warn-only
 ```
 
 ## How to reproduce
@@ -71,6 +81,8 @@ python3 scripts/perf/check-ci-thresholds.py \
 ./scripts/perf/run-pgo-eval.sh
 ./scripts/perf/run-alloc-profile.sh
 ```
+
+Serverless SDK guidance (keep-alive, batch, diagnostics, autoBatch deferral): [`serverless.md`](serverless.md).
 
 Criterion micros:
 

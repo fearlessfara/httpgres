@@ -2,7 +2,61 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
+
+/// One metric from an optional gateway `Server-Timing` response header.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServerTimingEntry {
+    pub name: String,
+    /// Duration in milliseconds when present (`dur=`).
+    pub dur_ms: Option<f64>,
+}
+
+/// Optional per-request diagnostics (does not change query return types).
+#[derive(Debug, Clone)]
+pub struct RequestDiagnostics {
+    pub client_duration: Duration,
+    pub response_bytes: usize,
+    /// `Some(n)` when the request was an atomic batch of `n` statements.
+    pub batch_size: Option<usize>,
+    /// Raw `Server-Timing` header value when the gateway emitted one.
+    pub server_timing: Option<String>,
+    pub server_timing_entries: Vec<ServerTimingEntry>,
+}
+
+/// Callback invoked after each successful or failed HTTP round-trip completes
+/// enough to observe timing (including after HTTP errors with a body).
+pub type DiagnosticsHook = Arc<dyn Fn(&RequestDiagnostics) + Send + Sync>;
+
+/// Parse a W3C `Server-Timing` header value into named entries.
+pub fn parse_server_timing(header: &str) -> Vec<ServerTimingEntry> {
+    let mut out = Vec::new();
+    for part in header.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let mut name = String::new();
+        let mut dur_ms = None;
+        for (i, token) in part.split(';').enumerate() {
+            let token = token.trim();
+            if i == 0 {
+                name = token.to_string();
+                continue;
+            }
+            if let Some(rest) = token.strip_prefix("dur=") {
+                if let Ok(v) = rest.parse::<f64>() {
+                    dur_ms = Some(v);
+                }
+            }
+        }
+        if !name.is_empty() {
+            out.push(ServerTimingEntry { name, dur_ms });
+        }
+    }
+    out
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IsolationLevel {

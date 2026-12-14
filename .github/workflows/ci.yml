@@ -415,3 +415,12 @@ jobs:
           python3 scripts/perf/check-ci-thresholds.py \
             --results /tmp/perf-regression.json \
             --thresholds tests/benchmarks/ci-thresholds.json
+      - name: Upload smoke perf artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-regression-smoke-${{ github.run_id }}
+          path: |
+            /tmp/perf-regression.json
+            /tmp/perf-regression.md
+          if-no-files-found: warn

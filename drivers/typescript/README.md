@@ -33,7 +33,20 @@ const [inserted, listed] = await sql.transaction([
   sql`INSERT INTO users(name) VALUES (${"Ada"})`,
   sql`SELECT id, name FROM users ORDER BY id`,
 ]);
+// sql.batch([...]) is an alias — one atomic HTTP round trip.
+
+const sqlWithTiming = httpgres(process.env.DATABASE_URL!, {
+  endpoint: "https://db.example.com",
+  onDiagnostics: (d) => {
+    // Optional; does not change query return types.
+    console.log(d.clientDurationMs, d.serverTimingEntries);
+  },
+});
 ```
+
+Reuse one client across warm Lambda / Workers invocations so HTTP keep-alive can work. Do not construct a new client per query.
+
+`autoBatch` is intentionally unsupported — the batch endpoint is transactional; use `sql.batch` / `sql.transaction` explicitly. See [docs/serverless.md](../../docs/serverless.md).
 
 ## HTTP vs WebSocket
 

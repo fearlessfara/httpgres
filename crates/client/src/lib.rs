@@ -2,16 +2,43 @@
 //!
 //! Speaks the Neon-compatible `POST /sql` surface used by the gateway.
 //! WebSocket / interactive session support is intentionally out of scope.
+//!
+//! # Connection reuse
+//!
+//! Construct one [`Client`] (or clone it — clones share the same reqwest pool)
+//! and reuse it across warm serverless invocations. Do **not** call
+//! [`Client::connect`] / [`ClientBuilder::build`] per query.
+//!
+//! # Batching
+//!
+//! [`Client::batch`] sends one HTTP request for many statements and runs them
+//! as a **single atomic transaction** on the gateway. Prefer batching when
+//! statements share credentials and transaction options — one network RTT
+//! instead of N.
+//!
+//! Automatic same-tick batching (`autoBatch`) is **not** implemented: the
+//! `/sql` batch endpoint is transactional and cannot preserve independent
+//! per-query commit/error semantics. Use [`Client::batch`] explicitly.
+//!
+//! # Diagnostics
+//!
+//! Optional [`ClientBuilder::on_diagnostics`] reports client-observed duration
+//! and gateway `Server-Timing` (when the operator enables `--server-timing`)
+//! without changing query return types.
 
 mod error;
 mod types;
 
 pub use error::{Error, Result};
-pub use types::{BatchOptions, DbError, Field, IsolationLevel, QueryOptions, QueryResult, Row};
+pub use types::{
+    parse_server_timing, BatchOptions, DbError, DiagnosticsHook, Field, IsolationLevel,
+    QueryOptions, QueryResult, RequestDiagnostics, Row, ServerTimingEntry,
+};
 
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use types::{BatchResponse, NeonErrorBody, SingleResponse};
 use url::Url;
 
@@ -21,6 +48,7 @@ pub struct Client {
     http: reqwest::Client,
     endpoint: String,
     connection_string: String,
+    on_diagnostics: Option<DiagnosticsHook>,
 }
 
 impl Client {
@@ -55,7 +83,7 @@ impl Client {
             "query": query,
             "params": params,
         });
-        let raw: SingleResponse = self.post_sql(&body, None, options).await?;
+        let raw: SingleResponse = self.post_sql(&body, None, options, None).await?;
         Ok(raw.into_result(options.array_mode))
     }
 
@@ -64,7 +92,11 @@ impl Client {
         Ok(self.query(query, params).await?.rows)
     }
 
-    /// Run an atomic batch transaction.
+    /// Run an atomic batch transaction in a single HTTP round trip.
+    ///
+    /// All statements share one transaction; on any failure the gateway rolls
+    /// back the whole batch. This is not independent auto-batching — see the
+    /// crate docs for why `autoBatch` is deferred.
     pub async fn batch(
         &self,
         queries: &[(&str, Vec<Value>)],
@@ -77,7 +109,12 @@ impl Client {
             })).collect::<Vec<_>>(),
         });
         let raw: BatchResponse = self
-            .post_sql(&body, Some(options), &QueryOptions::default())
+            .post_sql(
+                &body,
+                Some(options),
+                &QueryOptions::default(),
+                Some(queries.len()),
+            )
             .await?;
         Ok(raw
             .results
@@ -91,6 +128,7 @@ impl Client {
         body: &Value,
         batch: Option<&BatchOptions>,
         query_opts: &QueryOptions,
+        batch_size: Option<usize>,
     ) -> Result<T> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -131,9 +169,16 @@ impl Client {
             req = req.timeout(timeout);
         }
 
+        let started = Instant::now();
         let response = req.send().await.map_err(Error::Http)?;
         let status = response.status();
+        let server_timing = response
+            .headers()
+            .get("server-timing")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         let bytes = response.bytes().await.map_err(Error::Http)?;
+        self.emit_diagnostics(started, bytes.len(), batch_size, server_timing.as_deref());
 
         if status.is_success() {
             serde_json::from_slice(&bytes).map_err(Error::Json)
@@ -150,15 +195,38 @@ impl Client {
             })
         }
     }
+
+    fn emit_diagnostics(
+        &self,
+        started: Instant,
+        response_bytes: usize,
+        batch_size: Option<usize>,
+        server_timing: Option<&str>,
+    ) {
+        let Some(hook) = &self.on_diagnostics else {
+            return;
+        };
+        let entries = server_timing
+            .map(parse_server_timing)
+            .unwrap_or_default();
+        hook(&RequestDiagnostics {
+            client_duration: started.elapsed(),
+            response_bytes,
+            batch_size,
+            server_timing: server_timing.map(str::to_owned),
+            server_timing_entries: entries,
+        });
+    }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClientBuilder {
     connection_string: String,
     endpoint: Option<String>,
     timeout: Duration,
     connect_timeout: Duration,
     danger_accept_invalid_certs: bool,
+    on_diagnostics: Option<DiagnosticsHook>,
 }
 
 impl ClientBuilder {
@@ -169,6 +237,7 @@ impl ClientBuilder {
             timeout: Duration::from_secs(30),
             connect_timeout: Duration::from_secs(10),
             danger_accept_invalid_certs: false,
+            on_diagnostics: None,
         }
     }
 
@@ -194,6 +263,16 @@ impl ClientBuilder {
         self
     }
 
+    /// Optional hook for client duration / `Server-Timing` visibility.
+    /// Does not alter [`QueryResult`] return types.
+    pub fn on_diagnostics(
+        mut self,
+        hook: impl Fn(&RequestDiagnostics) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_diagnostics = Some(Arc::new(hook));
+        self
+    }
+
     pub async fn build(self) -> Result<Client> {
         let endpoint = resolve_endpoint(&self.connection_string, self.endpoint.as_deref())?;
         let http = reqwest::Client::builder()
@@ -213,7 +292,23 @@ impl ClientBuilder {
             http,
             endpoint,
             connection_string: self.connection_string,
+            on_diagnostics: self.on_diagnostics,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_server_timing_entries() {
+        let entries = parse_server_timing("pool;dur=0.012, db;dur=0.755, encode;dur=0.021");
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].name, "pool");
+        assert_eq!(entries[0].dur_ms, Some(0.012));
+        assert_eq!(entries[1].name, "db");
+        assert_eq!(entries[2].name, "encode");
     }
 }
 

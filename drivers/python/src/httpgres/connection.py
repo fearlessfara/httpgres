@@ -14,11 +14,14 @@ def connect(
     *,
     endpoint: Optional[str] = None,
     timeout: float = 30.0,
+    on_diagnostics: Optional[Any] = None,
 ) -> "Connection":
+    """Open a sync HTTP connection. Reuse across warm invocations (keep-alive)."""
     transport = HttpTransport(
         connection_string=connection_string,
         endpoint=endpoint,
         timeout=timeout,
+        on_diagnostics=on_diagnostics,
     )
     return Connection(transport)
 
@@ -28,11 +31,14 @@ async def connect_async(
     *,
     endpoint: Optional[str] = None,
     timeout: float = 30.0,
+    on_diagnostics: Optional[Any] = None,
 ) -> "AsyncConnection":
+    """Open an async HTTP connection. Reuse across warm invocations (keep-alive)."""
     transport = AsyncHttpTransport(
         connection_string=connection_string,
         endpoint=endpoint,
         timeout=timeout,
+        on_diagnostics=on_diagnostics,
     )
     return AsyncConnection(transport)
 

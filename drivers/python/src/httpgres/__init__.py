@@ -14,6 +14,7 @@ from .errors import (
     ProgrammingError,
     Warning,
 )
+from .transport import RequestDiagnostics, ServerTimingEntry, parse_server_timing
 from . import dbapi
 
 # SQLAlchemy dialect is imported lazily via entry points / httpgres.sqlalchemy
@@ -25,6 +26,9 @@ __all__ = [
     "AsyncConnection",
     "Cursor",
     "AsyncCursor",
+    "RequestDiagnostics",
+    "ServerTimingEntry",
+    "parse_server_timing",
     "Warning",
     "Error",
     "InterfaceError",

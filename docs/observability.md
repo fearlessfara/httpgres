@@ -92,6 +92,10 @@ Operator flags (see serve CLI / env) can enable:
 
 Audit logs can include `duration_us` and optional safe stage fields. Never log SQL text or credentials in timing output.
 
+Official SDKs expose optional diagnostics hooks that surface client duration and
+parsed `Server-Timing` without changing query return types — see
+[serverless.md](serverless.md).
+
 ## Related
 
 - [metrics.md](metrics.md) — full metric catalogue

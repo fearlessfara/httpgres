@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context};
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use futures_util::{SinkExt, StreamExt};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -163,17 +163,20 @@ async fn proxy_session(
     // Two tasks so neither direction can stall the other inside a single select!.
     let activity = Arc::clone(&last_activity);
     let client_to_ws = async {
-        // Default bridge read buffer; Criterion `ws_buffer` benches compare sizes.
-        let mut buf = vec![0u8; 64 * 1024];
+        // BytesMut + read_buf + split().freeze() — same ownership path as the
+        // gateway WS forwarder. Criterion `ws_buffer_copy` compares copy vs freeze.
+        const READ_CAP: usize = 64 * 1024;
+        let mut buf = BytesMut::with_capacity(READ_CAP);
         loop {
-            let n = tcp_read.read(&mut buf).await?;
+            if buf.capacity() < READ_CAP {
+                buf.reserve(READ_CAP - buf.capacity());
+            }
+            let n = tcp_read.read_buf(&mut buf).await?;
             if n == 0 {
                 let _ = ws_tx.close().await;
                 break;
             }
-            // Bytes::copy_from_slice avoids an intermediate Vec (still one copy
-            // into the frame buffer — same as the gateway WS path).
-            let frame = Bytes::copy_from_slice(&buf[..n]);
+            let frame: Bytes = buf.split().freeze();
             ws_tx.send(Message::Binary(frame)).await?;
             activity.store(now_ms(), Ordering::Relaxed);
         }

@@ -1,10 +1,20 @@
-"""Neon-compatible HTTP `/sql` transport for sync and async clients."""
+"""Neon-compatible HTTP `/sql` transport for sync and async clients.
+
+Reuse one :class:`HttpTransport` / :class:`AsyncHttpTransport` (or the
+connection factory that owns it) across warm serverless invocations so httpx
+keep-alive pools stay warm. Do not construct a new client per query.
+
+``execute_batch`` is an explicit atomic transaction (one HTTP RTT). Automatic
+same-tick ``autoBatch`` is deferred: the gateway batch endpoint cannot preserve
+independent per-query commit/error semantics.
+"""
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
-from typing import Any, Mapping, Optional, Sequence
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Mapping, Optional, Sequence
 from urllib.parse import urlparse
 
 import httpx
@@ -19,6 +29,48 @@ class QueryResult:
     command: str
     row_count: Optional[int]
     row_as_array: bool
+
+
+@dataclass
+class ServerTimingEntry:
+    name: str
+    dur_ms: Optional[float] = None
+
+
+@dataclass
+class RequestDiagnostics:
+    """Optional per-request timing; does not change query return types."""
+
+    client_duration_ms: float
+    response_bytes: int = 0
+    batch_size: Optional[int] = None
+    server_timing: Optional[str] = None
+    server_timing_entries: list[ServerTimingEntry] = field(default_factory=list)
+
+
+DiagnosticsHook = Callable[[RequestDiagnostics], None]
+
+
+def parse_server_timing(header: str) -> list[ServerTimingEntry]:
+    """Parse a W3C ``Server-Timing`` header value."""
+    out: list[ServerTimingEntry] = []
+    for part in header.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        tokens = [t.strip() for t in part.split(";")]
+        name = tokens[0] if tokens else ""
+        if not name:
+            continue
+        dur_ms: Optional[float] = None
+        for token in tokens[1:]:
+            if token.startswith("dur="):
+                try:
+                    dur_ms = float(token[4:])
+                except ValueError:
+                    pass
+        out.append(ServerTimingEntry(name=name, dur_ms=dur_ms))
+    return out
 
 
 def resolve_endpoint(connection_string: str, endpoint: Optional[str]) -> str:
@@ -156,10 +208,12 @@ class HttpTransport:
         endpoint: Optional[str] = None,
         timeout: float = 30.0,
         client: Optional[httpx.Client] = None,
+        on_diagnostics: Optional[DiagnosticsHook] = None,
     ) -> None:
         self.connection_string = connection_string
         self.endpoint = resolve_endpoint(connection_string, endpoint)
         self.timeout = timeout
+        self.on_diagnostics = on_diagnostics
         self._client = client or httpx.Client(
             timeout=timeout,
             limits=httpx.Limits(
@@ -196,6 +250,7 @@ class HttpTransport:
         read_only: bool | None = None,
         deferrable: bool | None = None,
     ) -> list[QueryResult]:
+        """Atomic batch transaction in one HTTP round trip (not autoBatch)."""
         body = {
             "queries": [
                 {"query": q, "params": [encode_param(p) for p in (params or [])]}
@@ -209,17 +264,41 @@ class HttpTransport:
             headers["Neon-Batch-Read-Only"] = str(bool(read_only)).lower()
         if deferrable is not None:
             headers["Neon-Batch-Deferrable"] = str(bool(deferrable)).lower()
-        raw = self._post(body, batch_headers=headers)
+        raw = self._post(
+            body, batch_headers=headers, batch_size=len(queries)
+        )
         results = raw.get("results")
         if not isinstance(results, list):
             raise OperationalError("unexpected batch result format")
         return [shape_result(r) for r in results]
+
+    def _emit(
+        self,
+        started: float,
+        response: httpx.Response,
+        batch_size: Optional[int],
+    ) -> None:
+        if self.on_diagnostics is None:
+            return
+        server_timing = response.headers.get("server-timing")
+        self.on_diagnostics(
+            RequestDiagnostics(
+                client_duration_ms=(time.perf_counter() - started) * 1000.0,
+                response_bytes=len(response.content),
+                batch_size=batch_size,
+                server_timing=server_timing,
+                server_timing_entries=(
+                    parse_server_timing(server_timing) if server_timing else []
+                ),
+            )
+        )
 
     def _post(
         self,
         body: dict[str, Any],
         batch_headers: dict[str, str] | None,
         timeout: float | None = None,
+        batch_size: Optional[int] = None,
     ) -> dict[str, Any]:
         headers = {
             "content-type": "application/json",
@@ -230,6 +309,7 @@ class HttpTransport:
         }
         if batch_headers:
             headers.update(batch_headers)
+        started = time.perf_counter()
         try:
             response = self._client.post(
                 self.endpoint,
@@ -239,6 +319,8 @@ class HttpTransport:
             )
         except httpx.HTTPError as exc:
             raise OperationalError(f"Error connecting to database: {exc}") from exc
+
+        self._emit(started, response, batch_size)
 
         if response.status_code == 200:
             return response.json()
@@ -256,10 +338,12 @@ class AsyncHttpTransport:
         endpoint: Optional[str] = None,
         timeout: float = 30.0,
         client: Optional[httpx.AsyncClient] = None,
+        on_diagnostics: Optional[DiagnosticsHook] = None,
     ) -> None:
         self.connection_string = connection_string
         self.endpoint = resolve_endpoint(connection_string, endpoint)
         self.timeout = timeout
+        self.on_diagnostics = on_diagnostics
         self._client = client or httpx.AsyncClient(
             timeout=timeout,
             limits=httpx.Limits(
@@ -294,6 +378,7 @@ class AsyncHttpTransport:
         read_only: bool | None = None,
         deferrable: bool | None = None,
     ) -> list[QueryResult]:
+        """Atomic batch transaction in one HTTP round trip (not autoBatch)."""
         body = {
             "queries": [
                 {"query": q, "params": [encode_param(p) for p in (params or [])]}
@@ -307,16 +392,38 @@ class AsyncHttpTransport:
             headers["Neon-Batch-Read-Only"] = str(bool(read_only)).lower()
         if deferrable is not None:
             headers["Neon-Batch-Deferrable"] = str(bool(deferrable)).lower()
-        raw = await self._post(body, headers)
+        raw = await self._post(body, headers, batch_size=len(queries))
         results = raw.get("results")
         if not isinstance(results, list):
             raise OperationalError("unexpected batch result format")
         return [shape_result(r) for r in results]
 
+    def _emit(
+        self,
+        started: float,
+        response: httpx.Response,
+        batch_size: Optional[int],
+    ) -> None:
+        if self.on_diagnostics is None:
+            return
+        server_timing = response.headers.get("server-timing")
+        self.on_diagnostics(
+            RequestDiagnostics(
+                client_duration_ms=(time.perf_counter() - started) * 1000.0,
+                response_bytes=len(response.content),
+                batch_size=batch_size,
+                server_timing=server_timing,
+                server_timing_entries=(
+                    parse_server_timing(server_timing) if server_timing else []
+                ),
+            )
+        )
+
     async def _post(
         self,
         body: dict[str, Any],
         batch_headers: dict[str, str] | None,
+        batch_size: Optional[int] = None,
     ) -> dict[str, Any]:
         headers = {
             "content-type": "application/json",
@@ -327,12 +434,15 @@ class AsyncHttpTransport:
         }
         if batch_headers:
             headers.update(batch_headers)
+        started = time.perf_counter()
         try:
             response = await self._client.post(
                 self.endpoint, headers=headers, json=body
             )
         except httpx.HTTPError as exc:
             raise OperationalError(f"Error connecting to database: {exc}") from exc
+
+        self._emit(started, response, batch_size)
 
         if response.status_code == 200:
             return response.json()

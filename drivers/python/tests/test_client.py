@@ -105,3 +105,29 @@ def test_rollback_not_supported(gateway):
     with httpgres.connect(DATABASE_URL, endpoint=gateway) as conn:
         with pytest.raises(httpgres.NotSupportedError):
             conn.rollback()
+
+
+def test_parse_server_timing_unit():
+    entries = httpgres.parse_server_timing(
+        "pool;dur=0.012, db;dur=0.755, encode;dur=0.021"
+    )
+    assert [e.name for e in entries] == ["pool", "db", "encode"]
+    assert entries[0].dur_ms == pytest.approx(0.012)
+    assert entries[1].dur_ms == pytest.approx(0.755)
+
+
+def test_diagnostics_hook(gateway):
+    seen = []
+
+    def on_diag(d):
+        seen.append(d)
+
+    with httpgres.connect(
+        DATABASE_URL, endpoint=gateway, on_diagnostics=on_diag
+    ) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1::int AS n")
+            assert cur.fetchone() == (1,)
+    assert seen
+    assert seen[0].client_duration_ms >= 0
+    assert seen[0].response_bytes > 0

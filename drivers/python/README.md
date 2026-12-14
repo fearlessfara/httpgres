@@ -21,7 +21,14 @@ with httpgres.connect(
     with conn.cursor() as cur:
         cur.execute("SELECT %s::int AS n", (123,))
         print(cur.fetchall())
+    # Atomic multi-statement batch (one HTTP RTT):
+    conn.execute_batch([
+        ("INSERT INTO users(name) VALUES (%s)", ("Ada",)),
+        ("SELECT id, name FROM users ORDER BY id", ()),
+    ])
 ```
+
+Reuse one connection across warm serverless invocations (httpx keep-alive). Do not open a new client per query. Optional `on_diagnostics=` reports client duration / `Server-Timing` without changing return types. `autoBatch` is deferred — see [docs/serverless.md](../../docs/serverless.md).
 
 ## Async
 

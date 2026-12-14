@@ -27,6 +27,23 @@ export type FullQueryResult<Row = Record<string, unknown>> = {
   rowAsArray: boolean;
 };
 
+export type ServerTimingEntry = {
+  name: string;
+  /** Duration in milliseconds when `dur=` is present. */
+  durMs?: number;
+};
+
+/** Optional per-request diagnostics; does not change query return types. */
+export type RequestDiagnostics = {
+  clientDurationMs: number;
+  responseBytes?: number;
+  /** Present when the request was an atomic batch / transaction. */
+  batchSize?: number;
+  /** Raw `Server-Timing` header when the gateway emits one. */
+  serverTiming?: string;
+  serverTimingEntries?: ServerTimingEntry[];
+};
+
 export type QueryOptions = {
   arrayMode?: boolean;
   fullResults?: boolean;
@@ -45,9 +62,43 @@ export type HttpgresOptions = TransactionOptions & {
   endpoint?: string;
   /** Override Fetch implementation (Workers, undici, custom). */
   fetch?: FetchLike;
+  /**
+   * Optional timing / Server-Timing hook. Does not alter query return types.
+   *
+   * Enable gateway `--server-timing` (off by default) to receive server stages.
+   */
+  onDiagnostics?: (diagnostics: RequestDiagnostics) => void;
+  /**
+   * Intentionally unsupported. The `/sql` batch endpoint is an atomic
+   * transaction and cannot preserve independent per-query semantics.
+   * Use `sql.transaction([...])` / `sql.batch([...])` explicitly instead.
+   */
+  autoBatch?: never;
 };
 
 export type ParameterizedQuery = {
   query: string;
   params: unknown[];
 };
+
+/** Parse a W3C `Server-Timing` header value. */
+export function parseServerTiming(header: string): ServerTimingEntry[] {
+  const out: ServerTimingEntry[] = [];
+  for (const part of header.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const tokens = trimmed.split(";").map((t) => t.trim());
+    const name = tokens[0];
+    if (!name) continue;
+    let durMs: number | undefined;
+    for (let i = 1; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token.startsWith("dur=")) {
+        const v = Number(token.slice(4));
+        if (!Number.isNaN(v)) durMs = v;
+      }
+    }
+    out.push(durMs === undefined ? { name } : { name, durMs });
+  }
+  return out;
+}

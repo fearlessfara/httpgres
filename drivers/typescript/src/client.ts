@@ -1,12 +1,14 @@
 import { HttpgresError } from "./errors.js";
 import { SqlTemplate, UnsafeRawSql } from "./sql.js";
-import type {
-  FetchLike,
-  FullQueryResult,
-  HttpgresOptions,
-  ParameterizedQuery,
-  QueryOptions,
-  TransactionOptions,
+import {
+  parseServerTiming,
+  type FetchLike,
+  type FullQueryResult,
+  type HttpgresOptions,
+  type ParameterizedQuery,
+  type QueryOptions,
+  type RequestDiagnostics,
+  type TransactionOptions,
 } from "./types.js";
 
 export type HttpgresSql = {
@@ -16,6 +18,18 @@ export type HttpgresSql = {
     params?: unknown[],
     options?: QueryOptions,
   ): QueryPromise;
+  /**
+   * Atomic batch transaction in one HTTP round trip.
+   * Alias of {@link HttpgresSql.transaction}.
+   */
+  batch(
+    queries:
+      | Array<QueryPromise | ParameterizedQuery | SqlTemplate>
+      | ((
+          sql: HttpgresSql,
+        ) => Array<QueryPromise | ParameterizedQuery | SqlTemplate>),
+    options?: TransactionOptions,
+  ): Promise<unknown[]>;
   transaction(
     queries:
       | Array<QueryPromise | ParameterizedQuery | SqlTemplate>
@@ -166,7 +180,13 @@ function coerceCell(value: unknown, oid: number): unknown {
  * Create an HTTPgres HTTP SQL client (Neon-compatible `/sql` transport).
  *
  * Works in Node.js, Bun, Deno, Cloudflare Workers, and other Fetch environments.
+ * Reuse the returned client across warm serverless invocations so the runtime
+ * can keep HTTP connections alive — do not construct a new client per query.
+ *
  * WebSocket / interactive session features are **not** included in this package.
+ *
+ * `autoBatch` is intentionally unsupported: the batch endpoint is transactional.
+ * Use `sql.transaction([...])` / `sql.batch([...])` for explicit multi-query RTTs.
  */
 export function httpgres(
   connectionString: string,
@@ -186,6 +206,10 @@ export function httpgres(
     "Neon-Array-Mode": "true",
     "Neon-Pool-Opt-In": "true",
   };
+
+  function emitDiagnostics(partial: RequestDiagnostics): void {
+    options.onDiagnostics?.(partial);
+  }
 
   async function execute(
     data: ParameterizedQuery | SqlTemplate | Array<ParameterizedQuery | SqlTemplate>,
@@ -234,6 +258,10 @@ export function httpgres(
       options.signal ??
       fetchOptions.signal;
 
+    const t0 =
+      typeof performance !== "undefined" && performance.now
+        ? performance.now()
+        : Date.now();
     let response: Response;
     try {
       response = await fetchImpl(endpoint, {
@@ -249,8 +277,29 @@ export function httpgres(
       });
     }
 
+    const serverTiming = response.headers.get("server-timing") ?? undefined;
+    const elapsed =
+      (typeof performance !== "undefined" && performance.now
+        ? performance.now()
+        : Date.now()) - t0;
+
+    const finishDiagnostics = (responseBytes?: number) => {
+      if (!options.onDiagnostics) return;
+      emitDiagnostics({
+        clientDurationMs: elapsed,
+        responseBytes,
+        batchSize: isBatch ? data.length : undefined,
+        serverTiming,
+        serverTimingEntries: serverTiming
+          ? parseServerTiming(serverTiming)
+          : undefined,
+      });
+    };
+
     if (response.ok) {
-      const raw = (await response.json()) as {
+      const text = await response.text();
+      finishDiagnostics(text.length);
+      const raw = JSON.parse(text) as {
         results?: FullQueryResult<unknown[]>[];
       } & FullQueryResult<unknown[]>;
 
@@ -278,11 +327,14 @@ export function httpgres(
     }
 
     if (response.status === 400) {
-      const json = (await response.json()) as Record<string, unknown>;
+      const text = await response.text();
+      finishDiagnostics(text.length);
+      const json = JSON.parse(text) as Record<string, unknown>;
       throw HttpgresError.fromBody(json);
     }
 
     const text = await response.text();
+    finishDiagnostics(text.length);
     throw new HttpgresError(
       `Server error (HTTP status ${response.status}): ${text}`,
     );
@@ -350,6 +402,9 @@ export function httpgres(
       txnOpts,
     ) as Promise<unknown[]>;
   };
+
+  // Explicit batch helper — same atomic transaction semantics as transaction().
+  templateFn.batch = templateFn.transaction;
 
   return templateFn as HttpgresSql;
 }

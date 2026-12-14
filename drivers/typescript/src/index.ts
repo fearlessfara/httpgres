@@ -3,6 +3,7 @@ export type { HttpgresSql } from "./client.js";
 export { HttpgresError } from "./errors.js";
 export type { HttpgresErrorFields } from "./errors.js";
 export { SqlTemplate, UnsafeRawSql } from "./sql.js";
+export { parseServerTiming } from "./types.js";
 export type {
   Field,
   FetchLike,
@@ -11,5 +12,7 @@ export type {
   IsolationLevel,
   ParameterizedQuery,
   QueryOptions,
+  RequestDiagnostics,
+  ServerTimingEntry,
   TransactionOptions,
 } from "./types.js";

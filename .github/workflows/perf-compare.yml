@@ -1,0 +1,220 @@
+# Meaningful performance comparison — not run on every tiny PR.
+#
+# Triggers:
+#   - workflow_dispatch (manual)
+#   - weekly schedule
+#   - pull_request when labeled `perf-compare`
+#
+# Keeps the lightweight smoke floors in ci.yml `perf-regression`.
+# This workflow builds/runs a short representative suite twice (base+head when
+# comparing a PR, or head-only on schedule) and uploads JSON/MD artifacts.
+
+name: perf-compare
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Bench suite (smoke|core|quick-baseline)
+        required: false
+        default: smoke
+      concurrency:
+        description: Concurrency list for httpgres-bench
+        required: false
+        default: "1,4"
+      duration_secs:
+        description: Sustained duration (0 = iteration mode)
+        required: false
+        default: "8"
+      compare_base:
+        description: When true on a PR, also bench merge-base and compare
+        required: false
+        default: "true"
+      fail_on_regression:
+        description: Fail the job when compare thresholds breach (noisy on shared runners)
+        required: false
+        default: "false"
+  schedule:
+    # Mondays 06:15 UTC — low-cost weekly signal, not a per-commit gate.
+    - cron: "15 6 * * 1"
+  pull_request:
+    types: [labeled, synchronize, opened, reopened]
+
+concurrency:
+  group: perf-compare-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'perf-compare'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      SUITE: ${{ github.event.inputs.suite || 'smoke' }}
+      CONCURRENCY: ${{ github.event.inputs.concurrency || '1,4' }}
+      DURATION_SECS: ${{ github.event.inputs.duration_secs || '8' }}
+      COMPARE_BASE: ${{ github.event.inputs.compare_base || 'true' }}
+      FAIL_ON_REGRESSION: ${{ github.event.inputs.fail_on_regression || 'false' }}
+    steps:
+      - name: Checkout head
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Init Postgres roles
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+          until PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -c 'SELECT 1' >/dev/null 2>&1; do sleep 1; done
+          PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -f examples/docker-compose/init.sql
+
+      - name: Artifact directory
+        run: mkdir -p /tmp/perf-compare
+
+      - name: Resolve base SHA (PR only)
+        id: base
+        if: github.event_name == 'pull_request' && env.COMPARE_BASE == 'true'
+        run: |
+          echo "sha=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+          echo "do_compare=true" >> "$GITHUB_OUTPUT"
+        # schedule / manual default to head-only unless inputs ask for a PR compare
+
+      - name: Bench base (PR compare)
+        if: steps.base.outputs.do_compare == 'true'
+        run: |
+          set -euo pipefail
+          git checkout --detach "${{ steps.base.outputs.sha }}"
+          cargo build --release -p httpgres -p httpgres-benchmarks
+          ./target/release/httpgres \
+            --listen-addr 127.0.0.1:8080 \
+            --upstream-host 127.0.0.1 \
+            --upstream-port 5432 \
+            --trusted-local \
+            --log-format text \
+            >/tmp/perf-compare/gateway-base.log 2>&1 &
+          echo $! > /tmp/perf-compare/gateway-base.pid
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:8080/health && break
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:8080/health
+          DURATION_ARGS=()
+          if [[ "${DURATION_SECS}" != "0" ]]; then
+            DURATION_ARGS+=(--duration-secs "${DURATION_SECS}")
+          fi
+          ./target/release/httpgres-bench \
+            --gateway http://127.0.0.1:8080 \
+            --pg-host 127.0.0.1 \
+            --pg-port 5432 \
+            --pgbouncer-port 0 \
+            --suite "${SUITE}" \
+            --concurrency "${CONCURRENCY}" \
+            --transports httpgres_http1_neon,httpgres_native_v1 \
+            ${DURATION_ARGS[@]+"${DURATION_ARGS[@]}"} \
+            --json-out /tmp/perf-compare/base.json \
+            --md-out /tmp/perf-compare/base.md
+          kill "$(cat /tmp/perf-compare/gateway-base.pid)" || true
+          wait "$(cat /tmp/perf-compare/gateway-base.pid)" 2>/dev/null || true
+          git checkout --force "${{ github.sha }}"
+
+      - name: Bench head
+        run: |
+          set -euo pipefail
+          cargo build --release -p httpgres -p httpgres-benchmarks
+          ./target/release/httpgres \
+            --listen-addr 127.0.0.1:8080 \
+            --upstream-host 127.0.0.1 \
+            --upstream-port 5432 \
+            --trusted-local \
+            --log-format text \
+            >/tmp/perf-compare/gateway-head.log 2>&1 &
+          echo $! > /tmp/perf-compare/gateway-head.pid
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:8080/health && break
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:8080/health
+          DURATION_ARGS=()
+          if [[ "${DURATION_SECS}" != "0" ]]; then
+            DURATION_ARGS+=(--duration-secs "${DURATION_SECS}")
+          fi
+          ./target/release/httpgres-bench \
+            --gateway http://127.0.0.1:8080 \
+            --pg-host 127.0.0.1 \
+            --pg-port 5432 \
+            --pgbouncer-port 0 \
+            --suite "${SUITE}" \
+            --concurrency "${CONCURRENCY}" \
+            --transports httpgres_http1_neon,httpgres_native_v1 \
+            ${DURATION_ARGS[@]+"${DURATION_ARGS[@]}"} \
+            --json-out /tmp/perf-compare/head.json \
+            --md-out /tmp/perf-compare/head.md
+          kill "$(cat /tmp/perf-compare/gateway-head.pid)" || true
+          wait "$(cat /tmp/perf-compare/gateway-head.pid)" 2>/dev/null || true
+
+      - name: Compare base vs head
+        if: steps.base.outputs.do_compare == 'true'
+        run: |
+          set -euo pipefail
+          chmod +x scripts/perf/compare-bench-results.py
+          WARN_ARGS=(--warn-only)
+          if [[ "${FAIL_ON_REGRESSION}" == "true" ]]; then
+            WARN_ARGS=()
+          fi
+          python3 scripts/perf/compare-bench-results.py \
+            --base /tmp/perf-compare/base.json \
+            --head /tmp/perf-compare/head.json \
+            --base-label "${{ steps.base.outputs.sha || 'base' }}" \
+            --head-label "${{ github.sha }}" \
+            --json-out /tmp/perf-compare/compare.json \
+            --md-out /tmp/perf-compare/compare.md \
+            ${WARN_ARGS[@]+"${WARN_ARGS[@]}"}
+          cat /tmp/perf-compare/compare.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summarize head-only run
+        if: steps.base.outputs.do_compare != 'true'
+        run: |
+          {
+            echo "# Performance head run"
+            echo
+            echo "- Suite: \`${SUITE}\`"
+            echo "- Concurrency: \`${CONCURRENCY}\`"
+            echo "- Duration secs: \`${DURATION_SECS}\`"
+            echo
+            if [[ -f /tmp/perf-compare/head.md ]]; then
+              cat /tmp/perf-compare/head.md
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke threshold check (head)
+        run: |
+          chmod +x scripts/perf/check-ci-thresholds.py
+          python3 scripts/perf/check-ci-thresholds.py \
+            --results /tmp/perf-compare/head.json \
+            --thresholds tests/benchmarks/ci-thresholds.json
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-compare-${{ github.run_id }}
+          path: /tmp/perf-compare/
+          if-no-files-found: warn

@@ -69,17 +69,37 @@ if r0:
         "notes": "first_query_us ≈ cold; warm_* from harness after warmup",
     }
 
-# --- TypeScript: cold = new process import+query; warm = reused client ---
+# --- TypeScript official client: cold = new client each time; warm = reuse ---
 ts_dir = Path(root) / "drivers/typescript"
 ts_script = Path(out_json).with_name("ts-bench.mjs")
+ts_entry = ts_dir / "dist" / "index.js"
+if not ts_entry.exists():
+    ts_entry = ts_dir / "src" / "index.ts"
 ts_script.write_text(f"""
 import {{ performance }} from 'node:perf_hooks';
+import {{ createRequire }} from 'node:module';
+import {{ pathToFileURL }} from 'node:url';
 
 const gateway = {gateway!r};
 const conn = {conn!r};
 const iters = {iters};
+const dist = {str(ts_dir / 'dist' / 'index.js')!r};
 
-async function one(client) {{
+let httpgres;
+try {{
+  httpgres = (await import(pathToFileURL(dist).href)).httpgres;
+}} catch {{
+  // Fall back to raw fetch keep-alive measurement if package is not built.
+  httpgres = null;
+}}
+
+async function oneWithSdk(sql) {{
+  const t0 = performance.now();
+  await sql`SELECT 1::int AS n`;
+  return performance.now() - t0;
+}}
+
+async function oneFetch() {{
   const t0 = performance.now();
   const res = await fetch(gateway + '/sql', {{
     method: 'POST',
@@ -97,68 +117,73 @@ async function one(client) {{
 }}
 
 const cold = [];
-for (let i = 0; i < 5; i++) {{
-  cold.push(await one(null));
-}}
 const warm = [];
-for (let i = 0; i < iters; i++) {{
-  warm.push(await one(null));
+if (httpgres) {{
+  for (let i = 0; i < 5; i++) {{
+    const sql = httpgres(conn, {{ endpoint: gateway }});
+    cold.push(await oneWithSdk(sql));
+  }}
+  const sql = httpgres(conn, {{ endpoint: gateway }});
+  for (let i = 0; i < iters; i++) {{
+    warm.push(await oneWithSdk(sql));
+  }}
+  console.log(JSON.stringify({{ mode: 'sdk', cold_ms: cold, warm_ms: warm }}));
+}} else {{
+  for (let i = 0; i < 5; i++) cold.push(await oneFetch());
+  for (let i = 0; i < iters; i++) warm.push(await oneFetch());
+  console.log(JSON.stringify({{ mode: 'fetch_fallback', cold_ms: cold, warm_ms: warm }}));
 }}
-console.log(JSON.stringify({{ cold_ms: cold, warm_ms: warm }}));
 """)
 try:
-    # Prefer built package if present; fetch-based bench does not need local build.
-    out = subprocess.check_output(["node", str(ts_script)], text=True)
+    out = subprocess.check_output(["node", str(ts_script)], text=True, cwd=str(ts_dir))
     ts = json.loads(out.strip().splitlines()[-1])
-    results["sdks"]["typescript_fetch"] = summarize("ts", ts["cold_ms"], ts["warm_ms"])
+    row = summarize("ts", ts["cold_ms"], ts["warm_ms"])
+    row["mode"] = ts.get("mode")
+    results["sdks"]["typescript_client"] = row
 except Exception as e:
-    results["sdks"]["typescript_fetch"] = {"skipped": str(e)}
+    results["sdks"]["typescript_client"] = {"skipped": str(e)}
 
-# --- Python httpx keep-alive vs fresh client ---
+# --- Python official transport: cold = new client; warm = reused httpx ---
 py_script = Path(out_json).with_name("py-bench.py")
+py_root = Path(root) / "drivers/python/src"
 py_script.write_text(f"""
-import json, time
-import urllib.request
+import json, sys, time
+sys.path.insert(0, {str(py_root)!r})
+from httpgres.transport import HttpTransport
 
 gateway = {gateway!r}
 conn = {conn!r}
 iters = {iters}
-body = json.dumps({{"query": "SELECT 1::int AS n", "params": []}}).encode()
-
-def one(opener):
-    req = urllib.request.Request(
-        gateway + "/sql",
-        data=body,
-        headers={{
-            "content-type": "application/json",
-            "neon-connection-string": conn,
-            "neon-raw-text-output": "true",
-            "neon-array-mode": "true",
-        }},
-        method="POST",
-    )
-    t0 = time.perf_counter()
-    with opener.open(req) as resp:
-        resp.read()
-        if resp.status != 200:
-            raise SystemExit(f"HTTP {{resp.status}}")
-    return (time.perf_counter() - t0) * 1000.0
 
 cold = []
 for _ in range(5):
-    cold.append(one(urllib.request.build_opener()))
+    t = HttpTransport(conn, endpoint=gateway)
+    try:
+        t0 = time.perf_counter()
+        t.execute("SELECT 1::int AS n")
+        cold.append((time.perf_counter() - t0) * 1000.0)
+    finally:
+        t.close()
+
 warm = []
-opener = urllib.request.build_opener()
-for _ in range(iters):
-    warm.append(one(opener))
-print(json.dumps({{"cold_ms": cold, "warm_ms": warm}}))
+t = HttpTransport(conn, endpoint=gateway)
+try:
+    for _ in range(iters):
+        t0 = time.perf_counter()
+        t.execute("SELECT 1::int AS n")
+        warm.append((time.perf_counter() - t0) * 1000.0)
+finally:
+    t.close()
+print(json.dumps({{"mode": "sdk", "cold_ms": cold, "warm_ms": warm}}))
 """)
 try:
     out = subprocess.check_output([sys.executable, str(py_script)], text=True)
     py = json.loads(out.strip().splitlines()[-1])
-    results["sdks"]["python_urllib"] = summarize("py", py["cold_ms"], py["warm_ms"])
+    row = summarize("py", py["cold_ms"], py["warm_ms"])
+    row["mode"] = py.get("mode")
+    results["sdks"]["python_client"] = row
 except Exception as e:
-    results["sdks"]["python_urllib"] = {"skipped": str(e)}
+    results["sdks"]["python_client"] = {"skipped": str(e)}
 
 Path(out_json).write_text(json.dumps(results, indent=2) + "\n")
 

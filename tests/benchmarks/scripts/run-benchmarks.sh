@@ -86,6 +86,7 @@ if [[ "$SMOKE" == "1" ]]; then
 fi
 
 echo "==> running benchmarks"
+# macOS bash 3.2 + `set -u` rejects empty `"${arr[@]}"`; expand only when set.
 ./target/release/httpgres-bench \
   --gateway "$GATEWAY" \
   --pg-host "$PG_HOST" \
@@ -94,7 +95,7 @@ echo "==> running benchmarks"
   --pgbouncer-port "${HTTPGRES_BENCH_PGBOUNCER_PORT:-$PGBOUNCER_PORT}" \
   --json-out "$JSON_OUT" \
   --md-out "$MD_OUT" \
-  "${EXTRA[@]}"
+  ${EXTRA[@]+"${EXTRA[@]}"}
 
 echo "==> results"
 echo "  JSON: $JSON_OUT"
