@@ -879,6 +879,248 @@ async fn warm_prepared_path_and_dirty_session_reset() {
 }
 
 #[tokio::test]
+async fn pg_type_mapping_scalars_arrays_enum_range() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let cstr = conn("httpgres_a", "password_a", "db_a");
+
+    // Prepare enum type (idempotent enough for this process).
+    let setup = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &cstr)
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({
+            "queries": [
+                {"query": "DO $$ BEGIN CREATE TYPE httpgres_mood AS ENUM ('ok', 'sad'); EXCEPTION WHEN duplicate_object THEN NULL; END $$", "params": []},
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        setup.status(),
+        200,
+        "{}",
+        setup.text().await.unwrap_or_default()
+    );
+
+    let res = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &cstr)
+        .header("Neon-Raw-Text-Output", "false")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({
+            "query": "SELECT \
+                1::int2 AS i2, \
+                2::int4 AS i4, \
+                9223372036854775807::int8 AS i8, \
+                1.5::float4 AS f4, \
+                2.5::float8 AS f8, \
+                12345678901234567890.123::numeric AS num, \
+                '550e8400-e29b-41d4-a716-446655440000'::uuid AS u, \
+                DATE '2024-01-15' AS d, \
+                TIMESTAMP '2024-01-15 12:30:00' AS ts, \
+                TIMESTAMPTZ '2024-01-15 12:30:00+00' AS tstz, \
+                INTERVAL '1 day 02:03:04' AS iv, \
+                '\\xdeadbeef'::bytea AS b, \
+                ARRAY[1,2,3]::int4[] AS arr, \
+                'ok'::httpgres_mood AS mood, \
+                int4range(1, 10, '[)') AS r",
+            "params": []
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        200,
+        "{}",
+        res.text().await.unwrap_or_default()
+    );
+    let body: serde_json::Value = res.json().await.unwrap();
+    let row = &body["rows"][0];
+    assert_eq!(row[0], 1); // int2 JSON number
+    assert_eq!(row[1], 2); // int4
+    assert_eq!(row[2], "9223372036854775807"); // int8 string
+    assert!(row[3].as_f64().unwrap() > 1.4 && row[3].as_f64().unwrap() < 1.6);
+    assert_eq!(row[4], 2.5);
+    assert_eq!(row[5], "12345678901234567890.123"); // numeric string
+    assert_eq!(row[6], "550e8400-e29b-41d4-a716-446655440000");
+    assert_eq!(row[7], "2024-01-15");
+    assert!(row[8].as_str().unwrap().starts_with("2024-01-15 12:30:00"));
+    assert!(row[9].as_str().unwrap().contains("2024-01-15"));
+    assert!(row[10].as_str().unwrap().contains("day") || row[10].as_str().unwrap().contains("02:"));
+    assert_eq!(row[11], "\\xdeadbeef");
+    assert_eq!(row[12], json!([1, 2, 3]));
+    assert_eq!(row[13], "ok");
+    assert_eq!(row[14], "[1,10)");
+
+    // Field metadata
+    let fields = body["fields"].as_array().unwrap();
+    assert_eq!(fields[0]["dataTypeID"], 21); // int2
+    assert_eq!(fields[1]["dataTypeID"], 23); // int4
+    assert_eq!(fields[2]["dataTypeID"], 20); // int8
+    assert_eq!(fields[0]["dataTypeSize"], 2);
+    assert_eq!(fields[1]["dataTypeSize"], 4);
+}
+
+#[tokio::test]
+async fn insert_returning_command_tag_and_sqlstate() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+    let cstr = conn("httpgres_a", "password_a", "db_a");
+
+    let setup = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &cstr)
+        .json(&json!({
+            "queries": [
+                {"query": "CREATE TABLE IF NOT EXISTS httpgres_cmd_tag (id int PRIMARY KEY, v text)", "params": []},
+                {"query": "TRUNCATE httpgres_cmd_tag", "params": []}
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        setup.status(),
+        200,
+        "{}",
+        setup.text().await.unwrap_or_default()
+    );
+
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_micros() as i64
+        % 1_000_000_000;
+
+    let ins = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &cstr)
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({
+            "query": "INSERT INTO httpgres_cmd_tag(id, v) VALUES ($1, $2) RETURNING id",
+            "params": [id, "x"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        ins.status(),
+        200,
+        "{}",
+        ins.text().await.unwrap_or_default()
+    );
+    let body: serde_json::Value = ins.json().await.unwrap();
+    assert_eq!(body["command"], "INSERT");
+    assert_eq!(body["rowCount"], 1);
+    assert_eq!(body["rows"][0][0], id.to_string());
+
+    let dup = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &cstr)
+        .json(&json!({
+            "query": "INSERT INTO httpgres_cmd_tag(id, v) VALUES ($1, $2)",
+            "params": [id, "y"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dup.status(), 400);
+    let err: serde_json::Value = dup.json().await.unwrap();
+    assert_eq!(err["code"], "23505"); // unique_violation
+}
+
+#[tokio::test]
+async fn percent_encoded_connection_string_password() {
+    let _ = httpgres::metrics::install_prometheus();
+    let (base, _h) = spawn_server().await;
+    let client = reqwest::Client::new();
+
+    // Create a user whose password needs percent-encoding in URLs.
+    let host = std::env::var("HTTPGRES_TEST_PG_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    let port: u16 = std::env::var("HTTPGRES_TEST_PG_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(5432);
+    let (pg_client, conn) = tokio_postgres::Config::new()
+        .host(&host)
+        .port(port)
+        .user("postgres")
+        .password("postgres")
+        .dbname("postgres")
+        .connect(tokio_postgres::NoTls)
+        .await
+        .expect("superuser connect");
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let _ = pg_client
+        .batch_execute(
+            "REVOKE ALL ON SCHEMA public FROM httpgres_pct; \
+             REVOKE ALL ON DATABASE db_a FROM httpgres_pct; \
+             DROP USER IF EXISTS httpgres_pct;",
+        )
+        .await;
+    pg_client
+        .batch_execute(
+            "CREATE USER httpgres_pct WITH PASSWORD 'p@ss/word'; \
+             GRANT CONNECT ON DATABASE db_a TO httpgres_pct;",
+        )
+        .await
+        .expect("create percent user");
+    // Grants on db_a public schema require a connection to that DB.
+    let (db_a_admin, db_a_conn) = tokio_postgres::Config::new()
+        .host(&host)
+        .port(port)
+        .user("postgres")
+        .password("postgres")
+        .dbname("db_a")
+        .connect(tokio_postgres::NoTls)
+        .await
+        .expect("admin db_a");
+    tokio::spawn(async move {
+        let _ = db_a_conn.await;
+    });
+    db_a_admin
+        .batch_execute("GRANT USAGE ON SCHEMA public TO httpgres_pct")
+        .await
+        .expect("grant usage");
+
+    // password p@ss/word → p%40ss%2Fword
+    let cstr = format!("postgresql://httpgres_pct:p%40ss%2Fword@{host}/db_a");
+    let res = client
+        .post(format!("{base}/sql"))
+        .header("Neon-Connection-String", &cstr)
+        .header("Neon-Raw-Text-Output", "true")
+        .header("Neon-Array-Mode", "true")
+        .json(&json!({"query": "SELECT 1::int AS n", "params": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        200,
+        "{}",
+        res.text().await.unwrap_or_default()
+    );
+
+    let _ = db_a_admin
+        .batch_execute("REVOKE ALL ON SCHEMA public FROM httpgres_pct")
+        .await;
+    let _ = pg_client
+        .batch_execute(
+            "REVOKE ALL ON DATABASE db_a FROM httpgres_pct; DROP USER IF EXISTS httpgres_pct",
+        )
+        .await;
+}
+
+#[tokio::test]
 async fn oversized_request_rejected() {
     let _ = httpgres::metrics::install_prometheus();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

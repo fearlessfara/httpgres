@@ -1,5 +1,6 @@
 use base64::Engine;
 use blake3::Hasher;
+use percent_encoding::percent_decode_str;
 use thiserror::Error;
 use url::Url;
 
@@ -75,23 +76,21 @@ pub fn parse_connection_string(conn: &str) -> Result<ParsedCredentials, AuthPars
     let url = Url::parse(&normalized)
         .map_err(|e| AuthParseError::InvalidConnectionString(e.to_string()))?;
 
-    let username = url.username().to_string();
+    // `url` returns percent-encoded userinfo/path; Postgres credentials must be decoded.
+    let username = percent_decode_component(url.username());
     if username.is_empty() {
         return Err(AuthParseError::MissingUsername);
     }
 
-    let password = url
-        .password()
-        .ok_or(AuthParseError::MissingPassword)?
-        .to_string();
+    let password = percent_decode_component(url.password().ok_or(AuthParseError::MissingPassword)?);
 
     let database = url
         .path()
         .trim_start_matches('/')
         .split('/')
         .next()
-        .unwrap_or("")
-        .to_string();
+        .unwrap_or("");
+    let database = percent_decode_component(database);
     if database.is_empty() {
         return Err(AuthParseError::MissingDatabase);
     }
@@ -103,6 +102,10 @@ pub fn parse_connection_string(conn: &str) -> Result<ParsedCredentials, AuthPars
         database,
         identity,
     })
+}
+
+fn percent_decode_component(s: &str) -> String {
+    percent_decode_str(s).decode_utf8_lossy().into_owned()
 }
 
 pub fn parse_basic_auth(header: &str) -> Result<(String, String), AuthParseError> {
@@ -144,6 +147,16 @@ mod tests {
         assert_eq!(c.password, "s3cret");
         assert_eq!(c.database, "app");
         assert_eq!(c.identity, CredentialIdentity::from_password("s3cret"));
+    }
+
+    #[test]
+    fn percent_decodes_userinfo_and_database() {
+        let c = parse_connection_string("postgresql://user%40x:p%40ss%2Fword@db.example/my%2Fdb")
+            .unwrap();
+        assert_eq!(c.username, "user@x");
+        assert_eq!(c.password, "p@ss/word");
+        assert_eq!(c.database, "my/db");
+        assert_eq!(c.identity, CredentialIdentity::from_password("p@ss/word"));
     }
 
     #[test]
