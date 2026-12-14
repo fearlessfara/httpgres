@@ -1,0 +1,12 @@
+apiVersion: 1
+
+providers:
+  - name: httpgres
+    orgId: 1
+    folder: HTTPgres
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards/httpgres

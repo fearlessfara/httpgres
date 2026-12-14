@@ -1,0 +1,129 @@
+# Example Prometheus alert rules for HTTPgres.
+# Thresholds are starting points for labs — tune before production paging.
+# Load via rule_files in prometheus.yml (this directory's compose does that).
+
+groups:
+  - name: httpgres.pool
+    rules:
+      - alert: HTTPgresHighPoolUtilisation
+        expr: |
+          (
+            sum by (instance) (httpgres_pool_active_connections)
+            /
+            clamp_min(
+              sum by (instance) (httpgres_pool_active_connections)
+              + sum by (instance) (httpgres_pool_idle_connections),
+              1
+            )
+          ) > 0.9
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pool utilisation high on {{ $labels.instance }}"
+          description: >
+            Active/(active+idle) above 90% for 10m. Check waiting requests,
+            max connections, and upstream capacity. Threshold is an example.
+
+      - alert: HTTPgresPoolWaitingRequests
+        expr: sum by (instance) (httpgres_pool_waiting_requests) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pool waiters elevated on {{ $labels.instance }}"
+          description: >
+            Sustained waiters usually mean saturation or slow recycle/connect.
+            There is no dedicated acquire-timeout counter yet — correlate with
+            pool_wait / pool_acquire histograms and application errors.
+
+      - alert: HTTPgresHighRecycleLatency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, instance) (
+              rate(httpgres_connection_recycle_duration_seconds_bucket[5m])
+            )
+          ) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Connection recycle p95 high on {{ $labels.instance }}"
+          description: >
+            Recycle p95 above 50ms for 10m. Investigate full vs light recycle
+            mix and upstream latency. Example threshold only.
+
+      - alert: HTTPgresHighAuthFailureRate
+        expr: sum by (instance) (rate(httpgres_auth_failures_total[5m])) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Auth failure rate high on {{ $labels.instance }}"
+          description: >
+            More than ~1 auth failure/s sustained. May indicate credential
+            misconfiguration, rotation, or probing.
+
+  - name: httpgres.gateway
+    rules:
+      - alert: HTTPgresHighErrorRate
+        expr: |
+          sum by (instance) (rate(httpgres_errors_total[5m]))
+          /
+          clamp_min(sum by (instance) (rate(httpgres_requests_total[5m])), 1e-9)
+          > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HTTP error ratio >5% on {{ $labels.instance }}"
+          description: "Tune ratio and window for your SLO. Example only."
+
+      - alert: HTTPgresHighRejectRate
+        expr: |
+          (
+            sum by (instance) (rate(httpgres_auth_rejected_total[5m]))
+            + sum by (instance) (rate(httpgres_rate_limited_total[5m]))
+          ) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Auth reject / rate-limit rate high on {{ $labels.instance }}"
+          description: "Example threshold (2/s). Correlate with lockouts and concurrency caps."
+
+      - alert: HTTPgresGatewayProcessingRegression
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, instance) (
+              rate(httpgres_gateway_processing_duration_seconds_bucket[5m])
+            )
+          ) > 0.010
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "Gateway processing p95 elevated on {{ $labels.instance }}"
+          description: >
+            gateway_processing is approximate (total minus attributed wait/DB
+            stages). Do not subtract other percentile series. 10ms p95 for 15m
+            is a lab example — calibrate from baseline.
+
+      - alert: HTTPgresLowStmtCacheHitRatio
+        expr: |
+          sum by (instance) (rate(httpgres_stmt_cache_total{result="hit"}[15m]))
+          /
+          clamp_min(
+            sum by (instance) (rate(httpgres_stmt_cache_total{result=~"hit|miss"}[15m])),
+            1e-9
+          ) < 0.5
+        for: 30m
+        labels:
+          severity: info
+        annotations:
+          summary: "Prepared statement cache hit ratio <50% on {{ $labels.instance }}"
+          description: >
+            Only meaningful for workloads that reuse SQL text. Ad-hoc or
+            highly unique queries will look "poor" — do not page on this alone.

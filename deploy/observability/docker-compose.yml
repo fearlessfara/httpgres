@@ -1,0 +1,50 @@
+# Optional Prometheus + Grafana stack for local observability.
+# Does not replace the root docker-compose.yml (Postgres + gateway).
+#
+# From repo root (with the app stack already up):
+#   docker compose -f deploy/observability/docker-compose.yml up -d
+#
+# Or start everything together:
+#   docker compose -f docker-compose.yml -f deploy/observability/docker-compose.yml up --build
+#
+# Grafana: http://127.0.0.1:3000  (admin / admin)
+# Prometheus: http://127.0.0.1:9090
+# Dashboards are provisioned from ./grafana/*.json
+
+services:
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.example.yml:/etc/prometheus/alerts.example.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    # Reach the gateway on the default Compose network when both files are merged.
+    # Standalone: set HTTPGRES_SCRAPE_TARGET or edit prometheus.yml.
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - ./grafana:/var/lib/grafana/dashboards/httpgres:ro
+      - ./grafana-provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  prometheus-data:
+  grafana-data:
