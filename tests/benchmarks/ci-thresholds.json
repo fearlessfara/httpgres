@@ -1,0 +1,22 @@
+{
+  "mode": "smoke",
+  "notes": "Conservative smoke-only floors for CI. Derived from docs/performance-results.json low-c select_1 (httpgres_http1_neon @ c=1 ≈ 6k QPS / p50 ≈ 150µs on macOS ARM64 lab) with a large margin so flaky shared runners do not fail constantly. These are not performance SLOs.",
+  "source": {
+    "file": "docs/performance-results.json",
+    "workload": "select_1",
+    "transport": "httpgres_http1_neon",
+    "concurrency": 1,
+    "observed_qps_approx": 6000,
+    "observed_p50_us_approx": 153
+  },
+  "checks": [
+    {
+      "workload": "select_1",
+      "transport": "httpgres_http1_neon",
+      "concurrency": 1,
+      "min_qps": 50,
+      "max_p50_us": 100000,
+      "min_success_rate": 0.9
+    }
+  ]
+}

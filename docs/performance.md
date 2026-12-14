@@ -38,6 +38,20 @@ Preserve HTTP/WS APIs, Neon + native + SDK compatibility, auth/credential isolat
 - +30–60% batch QPS
 - −30% saturated p99
 
+## CI smoke thresholds
+
+[`tests/benchmarks/ci-thresholds.json`](../tests/benchmarks/ci-thresholds.json) holds **smoke-only** floors (QPS / p50 / success_rate) checked by the `perf-regression` job in `.github/workflows/ci.yml`. Floors are deliberately loose relative to lab `select_1` @ c=1 numbers in [`performance-results.json`](performance-results.json) so shared runners do not flap. They are not SLOs.
+
+```bash
+# Optional sustained window for extended runs (default empty/0 = iteration mode):
+HTTPGRES_BENCH_DURATION_SECS=30 ./scripts/perf/run-extended.sh
+
+# Compare a bench JSON file against CI floors:
+python3 scripts/perf/check-ci-thresholds.py \
+  --results /tmp/perf-regression.json \
+  --thresholds tests/benchmarks/ci-thresholds.json
+```
+
 ## How to reproduce
 
 ```bash
