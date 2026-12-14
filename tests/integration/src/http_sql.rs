@@ -1579,7 +1579,9 @@ async fn session_isolation_search_path_via_set_config() {
     assert_eq!(st, 200, "{body}");
     let sp = body["rows"][0][0].as_str().unwrap_or("");
     assert!(
-        sp.contains("public") || sp == "\"$user\", public" || !sp.eq_ignore_ascii_case("pg_catalog"),
+        sp.contains("public")
+            || sp == "\"$user\", public"
+            || !sp.eq_ignore_ascii_case("pg_catalog"),
         "search_path leaked after set_config: {body}"
     );
 }

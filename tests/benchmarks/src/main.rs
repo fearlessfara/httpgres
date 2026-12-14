@@ -320,16 +320,7 @@ async fn main() -> Result<()> {
 
             for &conc in &conc_list {
                 let iters = workload.iterations_for(args.iterations);
-                match run_one(
-                    &env,
-                    *transport,
-                    workload,
-                    conc,
-                    iters,
-                    args.duration_secs,
-                )
-                .await
-                {
+                match run_one(&env, *transport, workload, conc, iters, args.duration_secs).await {
                     Ok(r) => {
                         print_result(&r);
                         results.push(r);
@@ -731,8 +722,7 @@ async fn run_pg(
                 {
                     return Err(format!("pg: warmup {e:#}"));
                 }
-            } else if let Err(e) =
-                exec_pg_once(&client, None, &warm_sql, param_count, &body).await
+            } else if let Err(e) = exec_pg_once(&client, None, &warm_sql, param_count, &body).await
             {
                 return Err(format!("pg: warmup {e:#}"));
             }
@@ -1254,8 +1244,15 @@ async fn run_official_client(
     duration_secs: u64,
 ) -> Result<RunResult> {
     if workload.shape == RequestShape::Batch {
-        return run_official_batch(env, transport, workload, concurrency, iterations, duration_secs)
-            .await;
+        return run_official_batch(
+            env,
+            transport,
+            workload,
+            concurrency,
+            iterations,
+            duration_secs,
+        )
+        .await;
     }
     if workload.expect_error {
         return run_http(
@@ -1528,7 +1525,9 @@ fn render_markdown(
         env.pgbouncer_host, env.pgbouncer_port
     ));
     md.push_str(&format!("- Default iterations/worker: `{iterations}`\n"));
-    md.push_str(&format!("- Duration secs (0=iteration mode): `{duration_secs}`\n"));
+    md.push_str(&format!(
+        "- Duration secs (0=iteration mode): `{duration_secs}`\n"
+    ));
     md.push_str(&format!("- Concurrency: `{concurrencies:?}`\n"));
     md.push_str(&format!("- Generated (unix): `{}`\n\n", chrono_like_now()));
     md.push_str("| Transport | Workload | Conc | p50 µs | p95 µs | p99 µs | p99.9 µs | QPS | Attempted | Success | Failed | Samp% | Sustained c | RSS kB |\n");

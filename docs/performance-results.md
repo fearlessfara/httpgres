@@ -14,7 +14,7 @@ Machine-readable twin for the latest gap-fill extended matrix: [`performance-res
 | 1 | landed | Single-pass Neon JSON + native envelope without row clone |
 | 2 | landed | `query_raw` row stream → incremental encode; drain on size limit |
 | 3 | landed | Borrowed text params; Neon path skips retaining structured row Values |
-| 4 | landed | Skip recycle `ROLLBACK` when clean; **advisory-lock dirty** + isolation tests |
+| 4 | landed (superseded) | Prior “skip ROLLBACK when clean” **reverted** in completion iteration — always ROLLBACK + light advisory unlock |
 | 5 | landed | Per-connection LRU stmt cache (evict-one) + `result=evict` metric |
 | 6 | landed | Batch prepare dedupe + **bounded pipelined prepare misses** (bound=8) |
 | 7 | landed | Hot-path ints/floats via `itoa` + `serde_json::Number` |

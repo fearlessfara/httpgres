@@ -61,7 +61,8 @@ pub fn aggregate(input: AggregateInput<'_>) -> RunResult {
         0.0
     };
     let sample_completion_pct = if input.duration_secs == 0 && input.iterations_per_worker > 0 {
-        let intended = (input.concurrency as u64).saturating_mul(input.iterations_per_worker as u64);
+        let intended =
+            (input.concurrency as u64).saturating_mul(input.iterations_per_worker as u64);
         if intended > 0 {
             Some((warm.samples as f64) * 100.0 / intended as f64)
         } else {
