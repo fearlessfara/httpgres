@@ -10,6 +10,8 @@ on:
 
 permissions:
   contents: read
+  checks: write
+  issues: write
   security-events: write
 
 concurrency:
@@ -19,8 +21,8 @@ concurrency:
 jobs:
   cargo-audit:
     runs-on: ubuntu-latest
-    # Advisory noise should not block docs/distribution PRs; triage in release checklist.
-    continue-on-error: true
+    # rustsec/audit-check fails the check only on vulnerabilities; unmaintained/
+    # informational advisories are warnings and do not fail the job.
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
