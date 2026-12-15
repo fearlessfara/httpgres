@@ -107,8 +107,9 @@ pub fn result_from_rows_encoded_into(
     format: ResponseFormat,
     out: &mut Vec<u8>,
 ) -> Result<NeonQueryResult, String> {
-    let mut enc = FormatRowEncoder::begin(
-        columns,
+    let plan = RowEncodePlan::from_columns(columns, "SELECT");
+    let mut enc = FormatRowEncoder::begin_with_plan(
+        &plan,
         array_mode,
         raw_text_output,
         max_response_bytes,
@@ -236,8 +237,7 @@ where
         }
     }
     let n = enc.row_count();
-    let tag = command_tag_for_verb(&enc.command_verb, n);
-    let (command, row_count) = parse_command_tag(&tag);
+    let (command, row_count) = stream_command(&plan.command_verb, n);
     enc.finish_with_command(command, row_count)
         .map_err(StreamEncodeError::from)
 }
@@ -287,8 +287,7 @@ where
         }
     }
     let n = enc.row_count();
-    let tag = command_tag_for_verb(&enc.command_verb, n);
-    let (command, row_count) = parse_command_tag(&tag);
+    let (command, row_count) = stream_command(&plan.command_verb, n);
     enc.finish_with_command(command, row_count)
         .map_err(StreamEncodeError::from)
 }
@@ -296,6 +295,17 @@ where
 #[allow(dead_code)] // used by tests / non-plan encode paths
 pub(crate) fn command_tag_for_query(query: &str, n: u64) -> String {
     command_tag_for_verb(&command_verb_from_sql(query), n)
+}
+
+fn stream_command(verb: &str, n: u64) -> (String, Option<i64>) {
+    let count = i64::try_from(n).ok();
+    match verb {
+        "SELECT" | "WITH" | "SHOW" | "EXPLAIN" | "VALUES" | "TABLE" => ("SELECT".into(), count),
+        "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "MOVE" | "FETCH" | "COPY" => {
+            (verb.into(), count)
+        }
+        _ => parse_command_tag(verb),
+    }
 }
 
 pub(crate) fn command_tag_for_verb(verb: &str, n: u64) -> String {
@@ -498,10 +508,7 @@ pub(crate) fn sql_needs_result_columns(sql: &str) -> bool {
 }
 
 struct FormatRowEncoder<'a> {
-    fields: Vec<NeonField>,
-    columns: Vec<ColumnEncoder>,
-    fields_json: Box<[u8]>,
-    command_verb: Box<str>,
+    plan: &'a RowEncodePlan,
     array_mode: bool,
     raw_text_output: bool,
     max_response_bytes: usize,
@@ -513,28 +520,8 @@ struct FormatRowEncoder<'a> {
 }
 
 impl<'a> FormatRowEncoder<'a> {
-    fn begin(
-        columns: &[Column],
-        array_mode: bool,
-        raw_text_output: bool,
-        max_response_bytes: usize,
-        retain_rows: bool,
-        format: ResponseFormat,
-        buf: &'a mut Vec<u8>,
-    ) -> Result<Self, String> {
-        Self::begin_with_plan(
-            &RowEncodePlan::from_columns(columns, "SELECT"),
-            array_mode,
-            raw_text_output,
-            max_response_bytes,
-            retain_rows,
-            format,
-            buf,
-        )
-    }
-
     fn begin_with_plan(
-        plan: &RowEncodePlan,
+        plan: &'a RowEncodePlan,
         array_mode: bool,
         raw_text_output: bool,
         max_response_bytes: usize,
@@ -542,7 +529,13 @@ impl<'a> FormatRowEncoder<'a> {
         format: ResponseFormat,
         buf: &'a mut Vec<u8>,
     ) -> Result<Self, String> {
-        let need = 256usize.saturating_add(plan.estimated_row_size);
+        let _encoding = crate::stages::encoding();
+        let need = plan
+            .fields_json
+            .len()
+            .saturating_add(96)
+            .saturating_add(plan.estimated_row_size)
+            .min(max_response_bytes.saturating_sub(buf.len()));
         buf.reserve(need);
         {
             let mut w = BoundedWrite::new(buf, max_response_bytes);
@@ -560,10 +553,7 @@ impl<'a> FormatRowEncoder<'a> {
         }
 
         Ok(Self {
-            fields: plan.fields.to_vec(),
-            columns: plan.columns.to_vec(),
-            fields_json: plan.fields_json.clone(),
-            command_verb: plan.command_verb.clone(),
+            plan,
             // Native wire format always uses object rows.
             array_mode: match format {
                 ResponseFormat::Native => false,
@@ -584,6 +574,7 @@ impl<'a> FormatRowEncoder<'a> {
     }
 
     fn push_row(&mut self, row: &Row) -> Result<(), String> {
+        let _encoding = crate::stages::encoding();
         if self.rows_seen > 0 {
             if self.buf.len().saturating_add(1) > self.max_response_bytes {
                 return Err("response too large".into());
@@ -591,13 +582,9 @@ impl<'a> FormatRowEncoder<'a> {
             self.buf.push(b',');
         }
         if self.retain_rows {
-            let col_names: Vec<String> = self.columns.iter().map(|c| c.name.clone()).collect();
-            let col_types: Vec<Type> = self.columns.iter().map(|c| c.ty.clone()).collect();
             let encoded = encode_row_with_meta(
                 row,
-                self.columns.len(),
-                &col_names,
-                &col_types,
+                &self.plan.columns,
                 self.array_mode,
                 self.raw_text_output,
             )?;
@@ -612,7 +599,7 @@ impl<'a> FormatRowEncoder<'a> {
             write_row_direct(
                 &mut w,
                 row,
-                &self.columns,
+                &self.plan.columns,
                 self.array_mode,
                 self.raw_text_output,
             )?;
@@ -626,6 +613,7 @@ impl<'a> FormatRowEncoder<'a> {
         command: String,
         row_count: Option<i64>,
     ) -> Result<NeonQueryResult, String> {
+        let _encoding = crate::stages::encoding();
         {
             let mut w = BoundedWrite::new(self.buf, self.max_response_bytes);
             match self.format {
@@ -651,13 +639,14 @@ impl<'a> FormatRowEncoder<'a> {
                     w.write_all(br#","command":"#).map_err(map_bounded_io)?;
                     serde_json::to_writer(&mut w, &command).map_err(map_json_write)?;
                     w.write_all(br#","fields":"#).map_err(map_bounded_io)?;
-                    w.write_all(&self.fields_json).map_err(map_bounded_io)?;
+                    w.write_all(&self.plan.fields_json)
+                        .map_err(map_bounded_io)?;
                     w.write_all(b"}").map_err(map_bounded_io)?;
                 }
             }
         }
         Ok(NeonQueryResult {
-            fields: self.fields,
+            fields: self.plan.fields.to_vec(),
             rows: self.out_rows,
             command,
             row_count,
@@ -777,7 +766,7 @@ fn write_cell_direct(
                 Some(u) => {
                     let mut buf = Uuid::encode_buffer();
                     let s = u.hyphenated().encode_lower(&mut buf);
-                    write_json_string(w, s)?;
+                    write_json_string_bytes(w, s.as_bytes())?;
                 }
             }
         }
@@ -830,29 +819,23 @@ fn write_cell_direct(
 
 fn encode_row_with_meta(
     row: &Row,
-    columns_len: usize,
-    col_names: &[String],
-    col_types: &[Type],
+    columns: &[ColumnEncoder],
     array_mode: bool,
     raw_text_output: bool,
 ) -> Result<Value, String> {
-    debug_assert_eq!(columns_len, col_names.len());
-    debug_assert_eq!(columns_len, col_types.len());
     if array_mode {
-        let mut arr = Vec::with_capacity(columns_len);
-        for (i, ty) in col_types.iter().enumerate().take(columns_len) {
-            arr.push(encode_row_value(row, i, ty, raw_text_output)?);
+        let mut arr = Vec::with_capacity(columns.len());
+        for (i, col) in columns.iter().enumerate() {
+            arr.push(encode_row_value(row, i, &col.ty, raw_text_output)?);
         }
         Ok(Value::Array(arr))
     } else {
         let mut map = serde_json::Map::new();
-        for (i, (name, ty)) in col_names
-            .iter()
-            .zip(col_types.iter())
-            .enumerate()
-            .take(columns_len)
-        {
-            map.insert(name.clone(), encode_row_value(row, i, ty, raw_text_output)?);
+        for (i, col) in columns.iter().enumerate() {
+            map.insert(
+                col.name.clone(),
+                encode_row_value(row, i, &col.ty, raw_text_output)?,
+            );
         }
         Ok(Value::Object(map))
     }
@@ -1273,7 +1256,27 @@ fn write_json_string_bytes(w: &mut BoundedWrite<'_>, s: &[u8]) -> Result<(), Str
 fn write_json_escaped(w: &mut BoundedWrite<'_>, s: &str) -> Result<(), String> {
     let bytes = s.as_bytes();
     let mut start = 0usize;
-    for (i, &b) in bytes.iter().enumerate() {
+    let mut i = 0;
+    while i < bytes.len() {
+        // A word can be copied verbatim if it contains no controls, quotes or
+        // backslashes. Subtraction borrows may cause extra scalar checks only.
+        if let Some(chunk) = bytes[i..].first_chunk::<8>() {
+            let word = u64::from_le_bytes(*chunk);
+            const ONE: u64 = 0x0101_0101_0101_0101;
+            const HIGH: u64 = ONE * 128;
+            let has_zero = |x: u64| x.wrapping_sub(ONE) & !x & HIGH;
+            let mask = (word.wrapping_sub(ONE * 32) & !word & HIGH)
+                | has_zero(word ^ (ONE * 34))
+                | has_zero(word ^ (ONE * 92));
+            if mask == 0 {
+                i += 8;
+                continue;
+            }
+            i += mask.trailing_zeros() as usize / 8;
+        }
+        let b = bytes[i];
+        i += 1;
+        let pos = i - 1;
         let esc: &[u8] = match b {
             b'"' => br#"\""#,
             b'\\' => br#"\\"#,
@@ -1283,22 +1286,22 @@ fn write_json_escaped(w: &mut BoundedWrite<'_>, s: &str) -> Result<(), String> {
             b'\r' => br#"\r"#,
             b'\t' => br#"\t"#,
             0x00..=0x1f => {
-                if i > start {
-                    w.write_all(&bytes[start..i]).map_err(map_bounded_io)?;
+                if pos > start {
+                    w.write_all(&bytes[start..pos]).map_err(map_bounded_io)?;
                 }
                 w.write_all(br#"\u00"#).map_err(map_bounded_io)?;
                 w.write_all(&[HEX[(b >> 4) as usize], HEX[(b & 0xf) as usize]])
                     .map_err(map_bounded_io)?;
-                start = i + 1;
+                start = i;
                 continue;
             }
             _ => continue,
         };
-        if i > start {
-            w.write_all(&bytes[start..i]).map_err(map_bounded_io)?;
+        if pos > start {
+            w.write_all(&bytes[start..pos]).map_err(map_bounded_io)?;
         }
         w.write_all(esc).map_err(map_bounded_io)?;
-        start = i + 1;
+        start = i;
     }
     if start < bytes.len() {
         w.write_all(&bytes[start..]).map_err(map_bounded_io)?;
@@ -1913,5 +1916,43 @@ mod tests {
         );
         assert_eq!(command_tag_for_verb("INSERT", 2), "INSERT 0 2");
         assert_eq!(command_tag_for_query("SELECT 1", 1), "SELECT 1");
+    }
+}
+
+#[cfg(test)]
+mod cpu_regressions {
+    use super::*;
+    #[test]
+    fn escape_matches_serde_at_every_alignment() {
+        for prefix in 0..17 {
+            for c in (0..=127).map(char::from).chain(['é', '漢', '🧪']) {
+                let input = format!("{}{c}abcdefg{c}\n🧪{}", "x".repeat(prefix), "y".repeat(20));
+                let expected = serde_json::to_vec(&input).unwrap();
+                let mut buf = Vec::new();
+                write_json_string(&mut BoundedWrite::new(&mut buf, expected.len()), &input)
+                    .unwrap();
+                assert_eq!(buf, expected);
+                buf.clear();
+                assert!(write_json_string(
+                    &mut BoundedWrite::new(&mut buf, expected.len() - 1),
+                    &input
+                )
+                .is_err());
+            }
+        }
+    }
+    #[test]
+    fn stream_tags_match_postgres_tag_parser() {
+        for verb in [
+            "SELECT", "INSERT", "WITH", "SHOW", "UPDATE", "DELETE", "MERGE", "MOVE", "FETCH",
+            "COPY", "VALUES", "TABLE", "EXPLAIN", "BEGIN",
+        ] {
+            for n in [0, 1, 42, u64::MAX] {
+                assert_eq!(
+                    stream_command(verb, n),
+                    parse_command_tag(&command_tag_for_verb(verb, n))
+                );
+            }
+        }
     }
 }

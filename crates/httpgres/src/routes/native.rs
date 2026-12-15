@@ -148,7 +148,7 @@ async fn handle_query_inner(
         }
     }
 
-    let req: NativeQueryRequest = match serde_json::from_slice(&body) {
+    let mut req: NativeQueryRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
         Err(e) => {
             return with_no_store(
@@ -162,7 +162,7 @@ async fn handle_query_inner(
     };
 
     // Optional database override from body.
-    if let Some(db) = req.database.clone() {
+    if let Some(db) = req.database.take() {
         creds.database = db;
     }
 
@@ -180,6 +180,15 @@ async fn handle_query_inner(
         None => None,
     };
 
+    if req.queries.is_none() && req.query.is_none() {
+        return with_no_store(
+            (
+                StatusCode::BAD_REQUEST,
+                axum::Json(serde_json::json!({"message":"query or queries required"})),
+            )
+                .into_response(),
+        );
+    }
     let _auth_permit = match state.auth_concurrency.try_acquire() {
         Some(p) => p,
         None => {
@@ -247,57 +256,55 @@ async fn handle_query_inner(
     let tls = state.pools.upstream().tls.clone();
     let mut cancel_guard = CancelOnDrop::arm(pg.cancel_token(), tls.clone());
 
-    let result = if let Some(queries) = &req.queries {
-        let neon_queries: Vec<NeonQuery> = queries
-            .iter()
-            .map(|q| NeonQuery {
-                query: q.query.clone(),
-                params: q.params.clone(),
-                array_mode: Some(false),
-            })
-            .collect();
-        let options = BatchOptions {
-            isolation_level: isolation,
-            read_only: req.read_only,
-            deferrable: req.deferrable,
-        };
-        QueryExecutor::execute_batch_with_deadline(
-            &mut pg,
-            &neon_queries,
-            &options,
-            false,
-            false,
-            state.max_response_bytes,
-            state.max_batch_queries,
-            ResponseFormat::Native,
-            deadline,
-            &tls,
-        )
-        .await
-        .map(|batch| batch.json)
-    } else if let Some(query) = &req.query {
-        QueryExecutor::execute_one_with_deadline(
-            &mut pg,
-            query,
-            &req.pg_params(),
-            false,
-            false,
-            state.max_response_bytes,
-            ResponseFormat::Native,
-            deadline,
-            &tls,
-        )
-        .await
-        .map(|r| r.json)
-    } else {
-        return with_no_store(
-            (
-                StatusCode::BAD_REQUEST,
-                axum::Json(serde_json::json!({"message":"query or queries required"})),
-            )
-                .into_response(),
-        );
-    };
+    let result = timing
+        .execute(&state.timing, async {
+            if let Some(queries) = req.queries.take() {
+                let neon_queries: Vec<NeonQuery> = queries
+                    .into_iter()
+                    .map(|q| NeonQuery {
+                        query: q.query,
+                        params: q.params,
+                        array_mode: Some(false),
+                    })
+                    .collect();
+                let options = BatchOptions {
+                    isolation_level: isolation,
+                    read_only: req.read_only,
+                    deferrable: req.deferrable,
+                };
+                QueryExecutor::execute_batch_with_deadline(
+                    &mut pg,
+                    &neon_queries,
+                    &options,
+                    false,
+                    false,
+                    state.max_response_bytes,
+                    state.max_batch_queries,
+                    ResponseFormat::Native,
+                    deadline,
+                    &tls,
+                )
+                .await
+                .map(|batch| batch.json)
+            } else if let Some(query) = &req.query {
+                QueryExecutor::execute_one_with_deadline(
+                    &mut pg,
+                    query,
+                    &req.pg_params(),
+                    false,
+                    false,
+                    state.max_response_bytes,
+                    ResponseFormat::Native,
+                    deadline,
+                    &tls,
+                )
+                .await
+                .map(|r| r.json)
+            } else {
+                unreachable!("validated query")
+            }
+        })
+        .await;
     cancel_guard.disarm();
 
     let total = started.elapsed();

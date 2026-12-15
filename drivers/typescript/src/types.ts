@@ -35,9 +35,14 @@ export type ServerTimingEntry = {
 
 /** Optional per-request diagnostics; does not change query return types. */
 export type RequestDiagnostics = {
+  /** Request serialization through decoded results, in milliseconds. */
   clientDurationMs: number;
+  headersMs?: number;
+  downloadMs?: number;
+  decodeMs?: number;
+  /** UTF-8 bytes after content decoding. */
   responseBytes?: number;
-  /** Present when the request was an atomic batch / transaction. */
+  /** Present when the request was a batch or read group. */
   batchSize?: number;
   /** Raw `Server-Timing` header when the gateway emits one. */
   serverTiming?: string;

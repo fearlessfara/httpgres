@@ -36,18 +36,29 @@ pub use types::{
 };
 
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use types::{BatchResponse, NeonErrorBody, SingleResponse};
 use url::Url;
+
+#[derive(serde::Serialize)]
+struct SqlRequest<'a> {
+    query: &'a str,
+    params: &'a [Value],
+}
+
+#[derive(serde::Serialize)]
+struct BatchRequest<'a> {
+    queries: Vec<SqlRequest<'a>>,
+}
 
 /// Async HTTPgres HTTP SQL client.
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
     endpoint: String,
-    connection_string: String,
+    connection_string: HeaderValue,
     on_diagnostics: Option<DiagnosticsHook>,
 }
 
@@ -79,10 +90,7 @@ impl Client {
         params: &[Value],
         options: &QueryOptions,
     ) -> Result<QueryResult> {
-        let body = json!({
-            "query": query,
-            "params": params,
-        });
+        let body = SqlRequest { query, params };
         let raw: SingleResponse = self.post_sql(&body, None, options, None).await?;
         Ok(raw.into_result(options.array_mode))
     }
@@ -102,12 +110,12 @@ impl Client {
         queries: &[(&str, Vec<Value>)],
         options: &BatchOptions,
     ) -> Result<Vec<QueryResult>> {
-        let body = json!({
-            "queries": queries.iter().map(|(q, p)| json!({
-                "query": q,
-                "params": p,
-            })).collect::<Vec<_>>(),
-        });
+        let body = BatchRequest {
+            queries: queries
+                .iter()
+                .map(|(query, params)| SqlRequest { query, params })
+                .collect(),
+        };
         let raw: BatchResponse = self
             .post_sql(
                 &body,
@@ -125,18 +133,14 @@ impl Client {
 
     async fn post_sql<T: serde::de::DeserializeOwned>(
         &self,
-        body: &Value,
+        body: &impl serde::Serialize,
         batch: Option<&BatchOptions>,
         query_opts: &QueryOptions,
         batch_size: Option<usize>,
     ) -> Result<T> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        headers.insert(
-            "neon-connection-string",
-            HeaderValue::from_str(&self.connection_string)
-                .map_err(|e| Error::Config(e.to_string()))?,
-        );
+        headers.insert("neon-connection-string", self.connection_string.clone());
         headers.insert("neon-raw-text-output", HeaderValue::from_static("true"));
         // Always request array rows; the client reshapes to objects unless array_mode.
         let _ = (query_opts.array_mode, batch.map(|b| b.array_mode));
@@ -164,36 +168,41 @@ impl Client {
             }
         }
 
+        let started = self.on_diagnostics.as_ref().map(|_| Instant::now());
         let mut req = self.http.post(&self.endpoint).headers(headers).json(body);
         if let Some(timeout) = query_opts.timeout {
             req = req.timeout(timeout);
         }
 
-        let started = Instant::now();
         let response = req.send().await.map_err(Error::Http)?;
         let status = response.status();
-        let server_timing = response
-            .headers()
-            .get("server-timing")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
+        let server_timing = started.and_then(|_| {
+            response
+                .headers()
+                .get("server-timing")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        });
         let bytes = response.bytes().await.map_err(Error::Http)?;
-        self.emit_diagnostics(started, bytes.len(), batch_size, server_timing.as_deref());
-
-        if status.is_success() {
+        let result = if status.is_success() {
             serde_json::from_slice(&bytes).map_err(Error::Json)
         } else if status.as_u16() == 400 {
-            let body: NeonErrorBody = serde_json::from_slice(&bytes).unwrap_or(NeonErrorBody {
-                message: String::from_utf8_lossy(&bytes).into_owned(),
-                ..Default::default()
-            });
+            let body: NeonErrorBody =
+                serde_json::from_slice(&bytes).unwrap_or_else(|_| NeonErrorBody {
+                    message: String::from_utf8_lossy(&bytes).into_owned(),
+                    ..Default::default()
+                });
             Err(Error::from(DbError::from(body)))
         } else {
             Err(Error::Server {
                 status: status.as_u16(),
                 body: String::from_utf8_lossy(&bytes).into_owned(),
             })
+        };
+        if let Some(started) = started {
+            self.emit_diagnostics(started, bytes.len(), batch_size, server_timing);
         }
+        result
     }
 
     fn emit_diagnostics(
@@ -201,17 +210,20 @@ impl Client {
         started: Instant,
         response_bytes: usize,
         batch_size: Option<usize>,
-        server_timing: Option<&str>,
+        server_timing: Option<String>,
     ) {
         let Some(hook) = &self.on_diagnostics else {
             return;
         };
-        let entries = server_timing.map(parse_server_timing).unwrap_or_default();
+        let entries = server_timing
+            .as_deref()
+            .map(parse_server_timing)
+            .unwrap_or_default();
         hook(&RequestDiagnostics {
             client_duration: started.elapsed(),
             response_bytes,
             batch_size,
-            server_timing: server_timing.map(str::to_owned),
+            server_timing,
             server_timing_entries: entries,
         });
     }
@@ -286,10 +298,13 @@ impl ClientBuilder {
             .build()
             .map_err(Error::Http)?;
 
+        let mut connection_string = HeaderValue::from_str(&self.connection_string)
+            .map_err(|e| Error::Config(e.to_string()))?;
+        connection_string.set_sensitive(true);
         Ok(Client {
             http,
             endpoint,
-            connection_string: self.connection_string,
+            connection_string,
             on_diagnostics: self.on_diagnostics,
         })
     }
@@ -298,6 +313,39 @@ impl ClientBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn borrowed_requests_keep_wire_format() {
+        let params = [serde_json::json!({"a":[1,null,"x"]})];
+        let body = BatchRequest {
+            queries: vec![SqlRequest {
+                query: "SELECT $1",
+                params: &params,
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(body).unwrap(),
+            serde_json::json!({"queries":[{"query":"SELECT $1","params":params}]})
+        );
+    }
+
+    #[test]
+    fn typed_objects_preserve_original_array_values() {
+        for array_mode in [false, true] {
+            let raw: SingleResponse = serde_json::from_value(serde_json::json!({
+                "fields":[{"name":"n","dataTypeID":23},{"name":"v","dataTypeID":25}],
+                "rows":[["7","London"],["8"]],"rowAsArray":true,"command":"SELECT","rowCount":2
+            }))
+            .unwrap();
+            let result = raw.into_result(array_mode);
+            assert_eq!(result.rows[0]["n"], 7);
+            assert!(result.rows[1]["v"].is_null());
+            assert_eq!(result.array_rows.is_some(), array_mode);
+            if let Some(rows) = result.array_rows {
+                assert_eq!(rows[0][0], "7");
+            }
+        }
+    }
 
     #[test]
     fn parse_server_timing_entries() {

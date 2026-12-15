@@ -24,11 +24,14 @@ use crate::state::AppState;
 use crate::timing::{self, RequestTiming, ScopeTimer, SERVER_TIMING};
 
 pub fn router() -> Router<Arc<AppState>> {
-    Router::new().route("/sql", post(handle_sql))
+    Router::new()
+        .route("/sql", post(handle_sql))
+        .route("/sql/reads", post(handle_sql))
 }
 
 async fn handle_sql(
     State(state): State<Arc<AppState>>,
+    path: axum::extract::MatchedPath,
     client: ClientAddr,
     headers: HeaderMap,
     body: Bytes,
@@ -36,10 +39,10 @@ async fn handle_sql(
     let span = info_span!(
         "httpgres.sql",
         otel.kind = "server",
-        http.route = "/sql",
+        http.route = path.as_str(),
         client.ip = %client.ip,
     );
-    handle_sql_inner(state, client, headers, body)
+    handle_sql_inner(state, client, headers, body, path.as_str() == "/sql/reads")
         .instrument(span)
         .await
 }
@@ -49,7 +52,9 @@ async fn handle_sql_inner(
     client: ClientAddr,
     headers: HeaderMap,
     body: Bytes,
+    reads: bool,
 ) -> axum::response::Response {
+    let route = if reads { "/sql/reads" } else { "/sql" };
     let started = Instant::now();
     let mut timing = RequestTiming {
         request_bytes: body.len() as u64,
@@ -63,7 +68,7 @@ async fn handle_sql_inner(
             timing.record_auth(auth_timer.elapsed());
             audit::auth_event(
                 state.audit_log,
-                "/sql",
+                route,
                 &client.ip,
                 "",
                 AuditOutcome::Rejected,
@@ -123,7 +128,7 @@ async fn handle_sql_inner(
             audit::sql_event(
                 state.audit_log,
                 SqlAudit::basic(
-                    "/sql",
+                    route,
                     &client.ip,
                     &creds.username,
                     &creds.database,
@@ -145,7 +150,7 @@ async fn handle_sql_inner(
             AuthCheck::Locked { retry_after_secs } => {
                 audit::auth_event(
                     state.audit_log,
-                    "/sql",
+                    route,
                     &client.ip,
                     &creds.username,
                     AuditOutcome::AuthLocked,
@@ -172,12 +177,19 @@ async fn handle_sql_inner(
         }
     };
 
+    if reads && !matches!(&payload, NeonPayload::Batch(batch) if !batch.queries.is_empty()) {
+        return with_no_store(json_error(
+            StatusCode::BAD_REQUEST,
+            "expected nonempty queries",
+            None,
+        ));
+    }
     let _auth_permit = match state.auth_concurrency.try_acquire() {
         Some(p) => p,
         None => {
             audit::auth_event(
                 state.audit_log,
-                "/sql",
+                route,
                 &client.ip,
                 &creds.username,
                 AuditOutcome::Rejected,
@@ -205,7 +217,7 @@ async fn handle_sql_inner(
                 if let AuthCheck::Locked { retry_after_secs } = check {
                     audit::auth_event(
                         state.audit_log,
-                        "/sql",
+                        route,
                         &client.ip,
                         &creds.username,
                         AuditOutcome::AuthLocked,
@@ -220,11 +232,11 @@ async fn handle_sql_inner(
             timing.finalize_gateway_estimate(total);
             timing.record_histograms("sql", total);
             let duration_us = timing::as_us(total);
-            timing::maybe_log_request_timing(&state.timing, &timing, "/sql", duration_us, "error");
+            timing::maybe_log_request_timing(&state.timing, &timing, route, duration_us, "error");
             audit::sql_event(
                 state.audit_log,
                 SqlAudit::basic(
-                    "/sql",
+                    route,
                     &client.ip,
                     &creds.username,
                     &creds.database,
@@ -243,45 +255,62 @@ async fn handle_sql_inner(
     let tls = state.pools.upstream().tls.clone();
     let mut cancel_guard = CancelOnDrop::arm(client_pg.cancel_token(), tls.clone());
 
-    let result = match payload {
-        NeonPayload::Single(q) => {
-            let array_mode = q.array_mode.unwrap_or(neon_headers.array_mode);
-            QueryExecutor::execute_one_with_deadline(
-                &mut client_pg,
-                &q.query,
-                &q.pg_params(),
-                array_mode,
-                neon_headers.raw_text_output,
-                state.max_response_bytes,
-                httpgres_pool::ResponseFormat::Neon,
-                deadline,
-                &tls,
-            )
-            .await
-            .map(|r| r.json)
-        }
-        NeonPayload::Batch(batch) => {
-            let options = BatchOptions {
-                isolation_level: neon_headers.isolation_level,
-                read_only: neon_headers.read_only,
-                deferrable: neon_headers.deferrable,
-            };
-            QueryExecutor::execute_batch_with_deadline(
-                &mut client_pg,
-                &batch.queries,
-                &options,
-                neon_headers.array_mode,
-                neon_headers.raw_text_output,
-                state.max_response_bytes,
-                state.max_batch_queries,
-                httpgres_pool::ResponseFormat::Neon,
-                deadline,
-                &tls,
-            )
-            .await
-            .map(|r| r.json)
-        }
-    };
+    let result = timing
+        .execute(&state.timing, async {
+            match payload {
+                NeonPayload::Single(q) => {
+                    let array_mode = q.array_mode.unwrap_or(neon_headers.array_mode);
+                    QueryExecutor::execute_one_with_deadline(
+                        &mut client_pg,
+                        &q.query,
+                        &q.pg_params(),
+                        array_mode,
+                        neon_headers.raw_text_output,
+                        state.max_response_bytes,
+                        httpgres_pool::ResponseFormat::Neon,
+                        deadline,
+                        &tls,
+                    )
+                    .await
+                    .map(|r| r.json)
+                }
+                NeonPayload::Batch(batch) if reads => {
+                    QueryExecutor::read_group(
+                        &mut client_pg,
+                        &batch.queries,
+                        neon_headers.array_mode,
+                        neon_headers.raw_text_output,
+                        state.max_response_bytes,
+                        state.max_batch_queries,
+                        deadline,
+                        &tls,
+                    )
+                    .await
+                }
+                NeonPayload::Batch(batch) => {
+                    let options = BatchOptions {
+                        isolation_level: neon_headers.isolation_level,
+                        read_only: neon_headers.read_only,
+                        deferrable: neon_headers.deferrable,
+                    };
+                    QueryExecutor::execute_batch_with_deadline(
+                        &mut client_pg,
+                        &batch.queries,
+                        &options,
+                        neon_headers.array_mode,
+                        neon_headers.raw_text_output,
+                        state.max_response_bytes,
+                        state.max_batch_queries,
+                        httpgres_pool::ResponseFormat::Neon,
+                        deadline,
+                        &tls,
+                    )
+                    .await
+                    .map(|r| r.json)
+                }
+            }
+        })
+        .await;
     cancel_guard.disarm();
 
     let total = started.elapsed();
@@ -300,11 +329,11 @@ async fn handle_sql_inner(
                 duration_us,
                 "sql ok"
             );
-            timing::maybe_log_request_timing(&state.timing, &timing, "/sql", duration_us, "ok");
+            timing::maybe_log_request_timing(&state.timing, &timing, route, duration_us, "ok");
             audit::sql_event(
                 state.audit_log,
                 SqlAudit::basic(
-                    "/sql",
+                    route,
                     &client.ip,
                     &creds.username,
                     &creds.database,
@@ -327,12 +356,12 @@ async fn handle_sql_inner(
         Err(err) => {
             timing.finalize_gateway_estimate(total);
             timing.record_histograms("sql", total);
-            timing::maybe_log_request_timing(&state.timing, &timing, "/sql", duration_us, "error");
+            timing::maybe_log_request_timing(&state.timing, &timing, route, duration_us, "error");
             let neon = err.to_neon_error();
             audit::sql_event(
                 state.audit_log,
                 SqlAudit::basic(
-                    "/sql",
+                    route,
                     &client.ip,
                     &creds.username,
                     &creds.database,

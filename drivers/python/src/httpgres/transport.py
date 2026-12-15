@@ -178,15 +178,17 @@ def coerce_cell(value: Any, oid: int) -> Any:
 
 def shape_result(raw: dict[str, Any]) -> QueryResult:
     fields = list(raw.get("fields") or [])
-    raw_rows = list(raw.get("rows") or [])
+    raw_rows = raw.get("rows") or []
+    columns = None
     rows: list[dict[str, Any]] = []
     for row in raw_rows:
         if isinstance(row, list):
-            obj: dict[str, Any] = {}
-            for i, field in enumerate(fields):
-                oid = int(field.get("dataTypeID") or 0)
-                obj[field["name"]] = coerce_cell(row[i] if i < len(row) else None, oid)
-            rows.append(obj)
+            if columns is None:
+                columns = [(i, field["name"], int(field.get("dataTypeID") or 0))
+                           for i, field in enumerate(fields)]
+            size = len(row)
+            rows.append({name: coerce_cell(row[i] if i < size else None, oid)
+                         for i, name, oid in columns})
         elif isinstance(row, dict):
             rows.append(row)
         else:
@@ -309,7 +311,7 @@ class HttpTransport:
         }
         if batch_headers:
             headers.update(batch_headers)
-        started = time.perf_counter()
+        started = time.perf_counter() if self.on_diagnostics is not None else 0.0
         try:
             response = self._client.post(
                 self.endpoint,
@@ -320,12 +322,14 @@ class HttpTransport:
         except httpx.HTTPError as exc:
             raise OperationalError(f"Error connecting to database: {exc}") from exc
 
-        self._emit(started, response, batch_size)
-
-        if response.status_code == 200:
-            return response.json()
-        if response.status_code == 400:
-            raise error_from_body(response.json())
+        try:
+            if response.status_code == 200:
+                return response.json()
+            if response.status_code == 400:
+                raise error_from_body(response.json())
+        finally:
+            if self.on_diagnostics is not None:
+                self._emit(started, response, batch_size)
         raise OperationalError(
             f"Server error (HTTP status {response.status_code}): {response.text}"
         )
@@ -434,7 +438,7 @@ class AsyncHttpTransport:
         }
         if batch_headers:
             headers.update(batch_headers)
-        started = time.perf_counter()
+        started = time.perf_counter() if self.on_diagnostics is not None else 0.0
         try:
             response = await self._client.post(
                 self.endpoint, headers=headers, json=body
@@ -442,12 +446,14 @@ class AsyncHttpTransport:
         except httpx.HTTPError as exc:
             raise OperationalError(f"Error connecting to database: {exc}") from exc
 
-        self._emit(started, response, batch_size)
-
-        if response.status_code == 200:
-            return response.json()
-        if response.status_code == 400:
-            raise error_from_body(response.json())
+        try:
+            if response.status_code == 200:
+                return response.json()
+            if response.status_code == 400:
+                raise error_from_body(response.json())
+        finally:
+            if self.on_diagnostics is not None:
+                self._emit(started, response, batch_size)
         raise OperationalError(
             f"Server error (HTTP status {response.status_code}): {response.text}"
         )
