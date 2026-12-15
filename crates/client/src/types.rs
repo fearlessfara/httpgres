@@ -139,47 +139,32 @@ pub(crate) struct BatchResponse {
 
 impl SingleResponse {
     pub fn into_result(self, prefer_array: bool) -> QueryResult {
-        let mut array_rows = None;
-        let rows = if self.row_as_array {
-            let arrays: Vec<Vec<Value>> = self
-                .rows
-                .iter()
-                .map(|row| match row {
-                    Value::Array(a) => a.clone(),
-                    other => vec![other.clone()],
-                })
-                .collect();
-            if prefer_array {
-                array_rows = Some(arrays.clone());
+        let mut array_rows =
+            (self.row_as_array && prefer_array).then(|| Vec::with_capacity(self.rows.len()));
+        let mut rows = Vec::with_capacity(self.rows.len());
+        for row in self.rows {
+            if self.row_as_array {
+                let values = match row {
+                    Value::Array(values) => values,
+                    other => vec![other],
+                };
+                if let Some(arrays) = &mut array_rows {
+                    // Array mode exposes both the original text cells and typed objects.
+                    arrays.push(values.clone());
+                }
+                let mut cells = values.into_iter();
+                let mut map = BTreeMap::new();
+                for field in &self.fields {
+                    map.insert(
+                        field.name.clone(),
+                        coerce_cell(cells.next().unwrap_or(Value::Null), field.data_type_id),
+                    );
+                }
+                rows.push(map);
+            } else if let Value::Object(obj) = row {
+                rows.push(obj.into_iter().collect());
             }
-            arrays
-                .into_iter()
-                .map(|arr| {
-                    let mut map = BTreeMap::new();
-                    for (i, field) in self.fields.iter().enumerate() {
-                        map.insert(
-                            field.name.clone(),
-                            coerce_cell(
-                                arr.get(i).cloned().unwrap_or(Value::Null),
-                                field.data_type_id,
-                            ),
-                        );
-                    }
-                    map
-                })
-                .collect()
-        } else {
-            self.rows
-                .into_iter()
-                .filter_map(|row| {
-                    row.as_object().map(|o| {
-                        o.iter()
-                            .map(|(k, v)| (k.clone(), v.clone()))
-                            .collect::<BTreeMap<_, _>>()
-                    })
-                })
-                .collect()
-        };
+        }
 
         QueryResult {
             fields: self.fields,

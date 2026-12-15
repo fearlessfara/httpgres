@@ -5,7 +5,7 @@ use httpgres_protocol::{
     BatchOptions, IsolationLevel, NeonErrorBody, NeonQuery, NeonQueryResult, PgTextParam,
 };
 use thiserror::Error;
-use tokio_postgres::types::{ToSql, Type};
+use tokio_postgres::types::Type;
 use tokio_postgres::{Client, RowStream, Statement};
 use tracing::debug;
 
@@ -172,7 +172,98 @@ pub struct BatchResponse {
 
 pub struct QueryExecutor;
 
+fn append_read_fragment(out: &mut Vec<u8>, bytes: &[u8], limit: usize) -> Result<(), ExecuteError> {
+    if out.len().saturating_add(bytes.len()) > limit {
+        return Err(ExecuteError::ResponseTooLarge);
+    }
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
 impl QueryExecutor {
+    /// Separate snapshots and error outcomes. Keep a single checkout and deadline
+    /// for the entire request. Never commit session changes from a grouped read.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn read_group(
+        client: &mut PooledClient,
+        queries: &[NeonQuery],
+        array_mode: bool,
+        raw_text: bool,
+        limit: usize,
+        max_queries: usize,
+        deadline: Duration,
+        tls: &UpstreamTls,
+    ) -> Result<Vec<u8>, ExecuteError> {
+        if queries.is_empty() || queries.len() > max_queries {
+            return Err(ExecuteError::BatchTooLarge);
+        }
+        let token = client.cancel_token();
+        let run = async {
+            client.mark_dirty();
+            let mut out = Vec::new();
+            append_read_fragment(&mut out, br#"{"results":["#, limit)?;
+            for (i, query) in queries.iter().enumerate() {
+                if i > 0 {
+                    append_read_fragment(&mut out, b",", limit)?;
+                }
+                let mark = out.len();
+                client.mark_needs_rollback();
+                let tx = client
+                    .client()
+                    .build_transaction()
+                    .read_only(true)
+                    .start()
+                    .await?;
+                let result = async {
+                    let stmt = crate::stages::preparing(tx.prepare(&query.query)).await?;
+                    let plan = RowEncodePlan::from_columns(stmt.columns(), &query.query);
+                    run_prepared_into(
+                        &tx,
+                        &stmt,
+                        &plan,
+                        &query.pg_params(),
+                        query.array_mode.unwrap_or(array_mode),
+                        raw_text,
+                        limit,
+                        false,
+                        ResponseFormat::Neon,
+                        &mut out,
+                    )
+                    .await
+                }
+                .await;
+                tx.rollback().await?;
+                client.clear_needs_rollback();
+                if let Err(err) = result {
+                    match &err {
+                        ExecuteError::Postgres(e) if e.as_db_error().is_some() => {
+                            metrics::counter!("httpgres_read_group_errors_total").increment(1);
+                            out.truncate(mark);
+                            append_read_fragment(&mut out, br#"{"error":"#, limit)?;
+                            let mut writer = crate::bounded::BoundedWrite::new(&mut out, limit);
+                            serde_json::to_writer(&mut writer, &err.to_neon_error().1)
+                                .map_err(|e| map_encode_err(crate::bounded::map_json_write(e)))?;
+                            append_read_fragment(&mut out, b"}", limit)?;
+                        }
+                        _ => return Err(err),
+                    }
+                }
+            }
+            append_read_fragment(&mut out, b"]}", limit)?;
+            Ok(out)
+        };
+        match tokio::time::timeout(deadline, run).await {
+            Ok(result) => result,
+            Err(_) => {
+                let _ = cancel_with_tls(&token, tls).await;
+                client.mark_needs_rollback();
+                metrics::counter!("httpgres_query_cancellations_total","reason"=>"deadline")
+                    .increment(1);
+                Err(ExecuteError::DeadlineExceeded)
+            }
+        }
+    }
+
     /// `format` selects the final wire JSON before execute (Neon vs native).
     /// Structured rows are not retained on the hot path (`retain_rows = false`).
     pub async fn execute_one(
@@ -184,7 +275,7 @@ impl QueryExecutor {
         max_response_bytes: usize,
         format: ResponseFormat,
     ) -> Result<QueryResponse, ExecuteError> {
-        let mut json = Vec::with_capacity(256);
+        let mut json = Vec::new();
         let result = run_query_adaptive(
             client,
             query,
@@ -254,7 +345,7 @@ impl QueryExecutor {
         // Statements prepared on Client are valid inside a subsequent Transaction.
         // Dedupe identical SQL, resolve cache hits, then bounded-pipeline distinct
         // misses. Dirty classification comes from the cache (no re-scan).
-        let prepared = prepare_batch_statements(client, queries).await?;
+        let prepared = crate::stages::preparing(prepare_batch_statements(client, queries)).await?;
         for cached in &prepared {
             if cached.may_dirty {
                 client.mark_dirty();
@@ -510,7 +601,7 @@ async fn run_query_adaptive(
         .await;
     }
 
-    let cached = client.prepare_cached(query).await?;
+    let cached = crate::stages::preparing(client.prepare_cached(query)).await?;
     if cached.may_dirty {
         client.mark_dirty();
     }
@@ -554,10 +645,14 @@ async fn run_typed_oneshot(
     out: &mut Vec<u8>,
 ) -> Result<NeonQueryResult, ExecuteError> {
     metrics::counter!("httpgres_queries_total").increment(1);
-    let owned: Vec<AnyTextParam<'_>> = params.iter().map(|p| AnyTextParam(p.as_deref())).collect();
     let stream = client
         .client()
-        .query_typed_raw(query, owned.iter().copied().map(|p| (p, Type::UNKNOWN)))
+        .query_typed_raw(
+            query,
+            params
+                .iter()
+                .map(|p| (AnyTextParam(p.as_deref()), Type::UNKNOWN)),
+        )
         .await?;
 
     encode_typed_stream(
@@ -613,7 +708,7 @@ async fn encode_typed_stream(
             if sql_needs_result_columns(query) {
                 // RowStream hid Describe columns; ephemeral prepare for metadata
                 // only (does not re-execute). Drop closes the named statement.
-                let meta = client.prepare_ephemeral(query).await?;
+                let meta = crate::stages::preparing(client.prepare_ephemeral(query)).await?;
                 let tag = command_tag_for_verb(meta.plan.command_verb.as_ref(), n);
                 result_from_rows_encoded_into(
                     meta.stmt.columns(),
@@ -680,12 +775,8 @@ async fn run_prepared_into<C: GenericQuery>(
     out: &mut Vec<u8>,
 ) -> Result<NeonQueryResult, ExecuteError> {
     metrics::counter!("httpgres_queries_total").increment(1);
-    let owned: Vec<AnyTextParam<'_>> = params.iter().map(|p| AnyTextParam(p.as_deref())).collect();
-    let param_refs: Vec<&(dyn ToSql + Sync)> =
-        owned.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
-
     if stmt.columns().is_empty() {
-        let n = client.execute_stmt(stmt, &param_refs).await?;
+        let n = client.execute_stmt(stmt, params).await?;
         let tag = command_tag_for_verb(plan.command_verb.as_ref(), n);
         return result_from_rows_encoded_into(
             stmt.columns(),
@@ -701,7 +792,7 @@ async fn run_prepared_into<C: GenericQuery>(
         .map_err(map_encode_err);
     }
 
-    let stream = client.query_raw_stmt(stmt, &param_refs).await?;
+    let stream = client.query_raw_stmt(stmt, params).await?;
     let stream_started = std::time::Instant::now();
     let result = encode_from_row_stream_with_plan_into(
         plan,
@@ -806,15 +897,12 @@ async fn execute_batch_pipelined(
                     // Own params for the future so text binds outlive the await.
                     let params = queries[i].pg_params();
                     async move {
-                        let owned: Vec<AnyTextParam<'_>> =
-                            params.iter().map(|p| AnyTextParam(p.as_deref())).collect();
-                        let param_refs: Vec<&(dyn ToSql + Sync)> =
-                            owned.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
+                        let binds = params.iter().map(|p| AnyTextParam(p.as_deref()));
                         if empty_cols {
-                            let n = tx.execute(&stmt, &param_refs).await?;
+                            let n = tx.execute_raw(&stmt, binds).await?;
                             Ok::<_, tokio_postgres::Error>(StartedQuery::Affected(n))
                         } else {
-                            let stream = tx.query_raw(&stmt, param_refs).await?;
+                            let stream = tx.query_raw(&stmt, binds).await?;
                             Ok(StartedQuery::Rows(stream))
                         }
                     }
@@ -934,12 +1022,12 @@ trait GenericQuery {
     async fn query_raw_stmt(
         &self,
         stmt: &Statement,
-        params: &[&(dyn ToSql + Sync)],
+        params: &[PgTextParam],
     ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error>;
     async fn execute_stmt(
         &self,
         stmt: &Statement,
-        params: &[&(dyn ToSql + Sync)],
+        params: &[PgTextParam],
     ) -> Result<u64, tokio_postgres::Error>;
 }
 
@@ -947,16 +1035,18 @@ impl GenericQuery for Client {
     async fn query_raw_stmt(
         &self,
         stmt: &Statement,
-        params: &[&(dyn ToSql + Sync)],
+        params: &[PgTextParam],
     ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error> {
-        self.query_raw(stmt, params.iter().copied()).await
+        self.query_raw(stmt, params.iter().map(|p| AnyTextParam(p.as_deref())))
+            .await
     }
     async fn execute_stmt(
         &self,
         stmt: &Statement,
-        params: &[&(dyn ToSql + Sync)],
+        params: &[PgTextParam],
     ) -> Result<u64, tokio_postgres::Error> {
-        self.execute(stmt, params).await
+        self.execute_raw(stmt, params.iter().map(|p| AnyTextParam(p.as_deref())))
+            .await
     }
 }
 
@@ -964,16 +1054,18 @@ impl GenericQuery for tokio_postgres::Transaction<'_> {
     async fn query_raw_stmt(
         &self,
         stmt: &Statement,
-        params: &[&(dyn ToSql + Sync)],
+        params: &[PgTextParam],
     ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error> {
-        self.query_raw(stmt, params.iter().copied()).await
+        self.query_raw(stmt, params.iter().map(|p| AnyTextParam(p.as_deref())))
+            .await
     }
     async fn execute_stmt(
         &self,
         stmt: &Statement,
-        params: &[&(dyn ToSql + Sync)],
+        params: &[PgTextParam],
     ) -> Result<u64, tokio_postgres::Error> {
-        self.execute(stmt, params).await
+        self.execute_raw(stmt, params.iter().map(|p| AnyTextParam(p.as_deref())))
+            .await
     }
 }
 
@@ -1102,5 +1194,21 @@ mod tests {
             ensure_batch_room(&[0u8; 9], 10),
             Err(ExecuteError::ResponseTooLarge)
         ));
+    }
+}
+
+#[cfg(test)]
+mod read_group_tests {
+    use super::*;
+    #[test]
+    fn group_envelope_checks_the_aggregate_limit_before_appending() {
+        let mut out = Vec::new();
+        append_read_fragment(&mut out, br#"{"results":["#, 14).unwrap();
+        append_read_fragment(&mut out, b"]}", 14).unwrap();
+        assert!(matches!(
+            append_read_fragment(&mut out, b"x", 14),
+            Err(ExecuteError::ResponseTooLarge)
+        ));
+        assert_eq!(out, br#"{"results":[]}"#);
     }
 }

@@ -11,7 +11,20 @@ import {
   type TransactionOptions,
 } from "./types.js";
 
+export type ReadGroupOptions = {
+  maxQueries?: number;
+  maxBytes?: number;
+  signal?: AbortSignal;
+};
+
+function utf8Size(text: string): number {
+  return typeof Buffer !== "undefined"
+    ? Buffer.byteLength(text, "utf8") : new TextEncoder().encode(text).byteLength;
+}
+
 export type HttpgresSql = {
+  /** New request-local queue for explicitly independent, stateless reads. */
+  readGroup(options?: ReadGroupOptions): (query: string, params?: unknown[]) => Promise<unknown>;
   (strings: TemplateStringsArray, ...values: unknown[]): QueryPromise;
   query(
     query: string,
@@ -118,35 +131,46 @@ function encodeParam(value: unknown): unknown {
 
 function prepareQuery(data: ParameterizedQuery | SqlTemplate): ParameterizedQuery {
   const pq =
-    data instanceof SqlTemplate ? data.toParameterizedQuery() : { ...data };
+    data instanceof SqlTemplate ? data.toParameterizedQuery() : data;
   return {
     query: pq.query,
     params: (pq.params ?? []).map(encodeParam),
   };
 }
 
-function coerceTypes(raw: FullQueryResult<unknown[]>): FullQueryResult {
-  const rows = raw.rows.map((row) => {
-    if (!Array.isArray(row)) return row as Record<string, unknown>;
-    const obj: Record<string, unknown> = {};
-    for (let i = 0; i < raw.fields.length; i++) {
-      const field = raw.fields[i];
-      const value = row[i];
-      obj[field.name] = coerceCell(value, field.dataTypeID);
+// JSON.parse owns these arrays exclusively. Reuse their storage and avoid
+// allocating a second rows array, a second envelope and one array per row.
+function shapeResult(raw: FullQueryResult<unknown[]>, arrayMode: boolean, full: boolean) {
+  const { fields, rows } = raw;
+  const output: unknown[] = rows;
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    if (!Array.isArray(row)) continue;
+    if (arrayMode) {
+      for (let i = 0; i < row.length; i++) {
+        row[i] = coerceCell(row[i], fields[i]?.dataTypeID ?? 0);
+      }
+    } else {
+      const obj: Record<string, unknown> = {};
+      for (let i = 0; i < fields.length; i++) {
+        const { name, dataTypeID } = fields[i];
+        const value = coerceCell(row[i], dataTypeID);
+        if (name === "__proto__") {
+          Object.defineProperty(obj, name, { value, enumerable: true, configurable: true, writable: true });
+        } else {
+          obj[name] = value;
+        }
+      }
+      output[r] = obj;
     }
-    return obj;
-  });
-  return { ...raw, rows, rowAsArray: false };
+  }
+  if (!full) return output;
+  raw.rowAsArray = arrayMode;
+  return raw;
 }
 
-function coerceArray(raw: FullQueryResult<unknown[]>): FullQueryResult<unknown[]> {
-  const rows = raw.rows.map((row) => {
-    if (!Array.isArray(row)) return row;
-    return row.map((value, i) =>
-      coerceCell(value, raw.fields[i]?.dataTypeID ?? 0),
-    );
-  });
-  return { ...raw, rows, rowAsArray: true };
+function now(): number {
+  return typeof performance === "undefined" ? Date.now() : performance.now();
 }
 
 /** Minimal OID coercions for common types when gateway returns text cells. */
@@ -215,9 +239,10 @@ export function httpgres(
     data: ParameterizedQuery | SqlTemplate | Array<ParameterizedQuery | SqlTemplate>,
     allOpts?: QueryOptions | QueryOptions[],
     txnOpts?: TransactionOptions,
+    readBody?: string,
   ): Promise<unknown> {
     const isBatch = Array.isArray(data);
-    const body = isBatch
+    const body = readBody ? undefined : isBatch
       ? { queries: data.map((q) => prepareQuery(q)) }
       : prepareQuery(data);
 
@@ -234,7 +259,7 @@ export function httpgres(
 
     const headers: Record<string, string> = { ...baseHeaders };
 
-    if (isBatch) {
+    if (isBatch && !readBody) {
       const isolation =
         txnOpts?.isolationLevel ?? options.isolationLevel;
       const readOnly = txnOpts?.readOnly ?? options.readOnly;
@@ -258,16 +283,14 @@ export function httpgres(
       options.signal ??
       fetchOptions.signal;
 
-    const t0 =
-      typeof performance !== "undefined" && performance.now
-        ? performance.now()
-        : Date.now();
+    const diagnostics = options.onDiagnostics;
+    const t0 = diagnostics ? now() : 0;
     let response: Response;
     try {
-      response = await fetchImpl(endpoint, {
+      response = await fetchImpl(readBody ? endpoint + "/reads" : endpoint, {
         method: "POST",
         headers,
-        body: JSON.stringify(body),
+        body: readBody ?? JSON.stringify(body),
         ...fetchOptions,
         signal,
       });
@@ -277,28 +300,26 @@ export function httpgres(
       });
     }
 
-    const serverTiming = response.headers.get("server-timing") ?? undefined;
-    const elapsed =
-      (typeof performance !== "undefined" && performance.now
-        ? performance.now()
-        : Date.now()) - t0;
-
-    const finishDiagnostics = (responseBytes?: number) => {
-      if (!options.onDiagnostics) return;
+    const received = diagnostics ? now() : 0;
+    const text = await response.text();
+    const downloaded = diagnostics ? now() : 0;
+    const finishDiagnostics = () => {
+      if (!diagnostics) return;
+      const end = now();
+      const serverTiming = response.headers.get("server-timing") ?? undefined;
       emitDiagnostics({
-        clientDurationMs: elapsed,
-        responseBytes,
+        clientDurationMs: end - t0,
+        headersMs: received - t0,
+        downloadMs: downloaded - received,
+        decodeMs: end - downloaded,
+        responseBytes: utf8Size(text),
         batchSize: isBatch ? data.length : undefined,
         serverTiming,
-        serverTimingEntries: serverTiming
-          ? parseServerTiming(serverTiming)
-          : undefined,
+        serverTimingEntries: serverTiming ? parseServerTiming(serverTiming) : undefined,
       });
     };
 
     if (response.ok) {
-      const text = await response.text();
-      finishDiagnostics(text.length);
       const raw = JSON.parse(text) as {
         results?: FullQueryResult<unknown[]>[];
       } & FullQueryResult<unknown[]>;
@@ -310,31 +331,36 @@ export function httpgres(
             : undefined;
         const am = local?.arrayMode ?? arrayMode;
         const fr = local?.fullResults ?? fullResults;
-        const shaped = am ? coerceArray(result) : coerceTypes(result);
-        if (fr) return shaped;
-        return shaped.rows;
+        return shapeResult(result, am, fr);
       };
 
       if (isBatch) {
-        if (!Array.isArray(raw.results)) {
+        if (!Array.isArray(raw.results) || raw.results.length !== data.length) {
           throw new HttpgresError(
             "HTTPgres internal error: unexpected batch result format",
           );
         }
-        return raw.results.map((r, i) => shape(r, i));
+        const results = raw.results.map((r, i) => {
+          if (readBody && r && "error" in r) {
+            return HttpgresError.fromBody(r.error as Record<string, unknown>);
+          }
+          return shape(r, i);
+        });
+        finishDiagnostics();
+        return results;
       }
-      return shape(raw);
+      const result = shape(raw);
+      finishDiagnostics();
+      return result;
     }
 
     if (response.status === 400) {
-      const text = await response.text();
-      finishDiagnostics(text.length);
+      finishDiagnostics();
       const json = JSON.parse(text) as Record<string, unknown>;
       throw HttpgresError.fromBody(json);
     }
 
-    const text = await response.text();
-    finishDiagnostics(text.length);
+    finishDiagnostics();
     throw new HttpgresError(
       `Server error (HTTP status ${response.status}): ${text}`,
     );
@@ -357,6 +383,57 @@ export function httpgres(
     params: unknown[] = [],
     queryOpts?: QueryOptions,
   ) => new QueryPromise(execute, { query, params }, queryOpts);
+
+  // The caller creates a group per logical request. No process-global queue,
+  // SQL classification, delayed timer, or fallback to a transactional endpoint.
+  templateFn.readGroup = (config: ReadGroupOptions = {}) => {
+    const { maxQueries = 20, maxBytes = 262144, signal } = config;
+    if (![maxQueries, maxBytes].every(n => Number.isSafeInteger(n) && n > 0)) {
+      throw new RangeError("Read group limits must be positive integers");
+    }
+    type Entry = {
+      data: ParameterizedQuery;
+      json: string;
+      resolve: (value: unknown) => void;
+      reject: (reason: unknown) => void;
+    };
+    const envelopeBytes = '{"queries":[]}'.length;
+    let queue: Entry[] = [];
+    let bytes = envelopeBytes;
+
+    async function flush() {
+      if (!queue.length) return;
+      const entries = queue;
+      queue = [];
+      bytes = envelopeBytes;
+      try {
+        signal?.throwIfAborted();
+        const results = await execute(
+          entries.map(e => e.data), undefined, { signal },
+          '{"queries":[' + entries.map(e => e.json).join(",") + "]}",
+        ) as unknown[];
+        entries.forEach(({ resolve, reject }, i) => {
+          const result = results[i];
+          if (result instanceof HttpgresError) reject(result);
+          else resolve(result);
+        });
+      } catch (error) {
+        for (const entry of entries) entry.reject(error);
+      }
+    }
+
+    return (query: string, params: unknown[] = []) => new Promise<unknown>((resolve, reject) => {
+      signal?.throwIfAborted();
+      const data = prepareQuery({ query, params });
+      const json = JSON.stringify(data);
+      const size = utf8Size(json);
+      if (size + envelopeBytes > maxBytes) throw new RangeError("Read exceeds maxBytes");
+      if (queue.length >= maxQueries || bytes + 1 + size > maxBytes) void flush();
+      if (!queue.length) queueMicrotask(flush);
+      bytes += size + (queue.length ? 1 : 0);
+      queue.push({ data, json, resolve, reject });
+    });
+  };
 
   templateFn.unsafe = (rawSql: string) => new UnsafeRawSql(rawSql);
 

@@ -30,6 +30,7 @@ pub struct TimingConfig {
 /// Accumulated stage durations for one request.
 #[derive(Debug, Default, Clone)]
 pub struct RequestTiming {
+    pub total_us: u64,
     pub auth_us: u64,
     pub credential_us: u64,
     pub rate_limit_us: u64,
@@ -56,6 +57,22 @@ pub struct RequestTiming {
 }
 
 impl RequestTiming {
+    pub async fn execute<F: std::future::Future>(
+        &mut self,
+        config: &TimingConfig,
+        future: F,
+    ) -> F::Output {
+        let detailed = config.server_timing
+            || config.detailed_logs
+            || config.detailed_sample_pct > 0
+            || config.slow_encode_us > 0;
+        let (result, stages) = httpgres_pool::measure_execution(detailed, future).await;
+        self.record_db_stream(stages.waiting);
+        self.record_prepare(stages.prepare);
+        self.record_encode(stages.encode);
+        result
+    }
+
     pub fn record_auth(&mut self, d: Duration) {
         self.auth_us = self.auth_us.saturating_add(as_us(d));
     }
@@ -84,10 +101,11 @@ impl RequestTiming {
             .pool_acquire_us
             .saturating_add(self.db_stream_us)
             .saturating_add(self.db_first_row_us)
-            .saturating_add(self.prepare_us)
+            // Preparation wait is already included in the suspended duration.
             .saturating_add(self.commit_us)
             .saturating_add(self.rollback_us);
         let total_us = as_us(total);
+        self.total_us = total_us;
         self.gateway_processing_us = total_us.saturating_sub(wait);
     }
 
@@ -151,7 +169,9 @@ impl RequestTiming {
 
     /// Build a `Server-Timing` header value (milliseconds, W3C).
     pub fn server_timing_value(&self) -> Option<HeaderValue> {
-        let mut parts = Vec::with_capacity(6);
+        let mut parts = Vec::with_capacity(7);
+        parts.push(format!("total;dur={}", us_to_ms(self.total_us)));
+        parts.push(format!("auth;dur={}", us_to_ms(self.auth_us)));
         if self.pool_acquire_us > 0 {
             parts.push(format!("pool;dur={}", us_to_ms(self.pool_acquire_us)));
         }
@@ -171,9 +191,7 @@ impl RequestTiming {
                 us_to_ms(self.gateway_processing_us)
             ));
         }
-        if parts.is_empty() {
-            return None;
-        }
+
         HeaderValue::from_str(&parts.join(", ")).ok()
     }
 }
@@ -261,4 +279,28 @@ pub fn maybe_log_request_timing(
         slow,
         "request timing"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preparation_is_nested_in_execution() {
+        let mut t = RequestTiming {
+            pool_acquire_us: 100,
+            auth_us: 10,
+            db_stream_us: 600,
+            prepare_us: 250,
+            encode_us: 80,
+            ..Default::default()
+        };
+        t.finalize_gateway_estimate(Duration::from_micros(1000));
+        assert_eq!(t.gateway_processing_us, 300);
+        let header = t.server_timing_value().unwrap();
+        for stage in [
+            "total", "auth", "pool", "prepare", "db", "encode", "gateway",
+        ] {
+            assert!(header.to_str().unwrap().contains(&format!("{stage};dur=")));
+        }
+    }
 }

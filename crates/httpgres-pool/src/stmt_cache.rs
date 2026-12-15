@@ -1,6 +1,6 @@
 //! Bounded per-connection prepared-statement LRU.
 //!
-//! O(1) average lookup/insert/evict. Evicts one entry at capacity instead of
+//! Hash lookup with a fast path for the most recently used statement. Evicts one entry instead of
 //! clearing the whole cache. Does not cache query results.
 //!
 //! Also caches SQL session-dirty classification and a reusable
@@ -76,15 +76,16 @@ impl StmtLru {
 
     /// Touch+get: moves key to MRU on hit.
     pub fn get(&mut self, sql: &str) -> Option<CachedStmt> {
-        if !self.map.contains_key(sql) {
-            return None;
+        let entry = self.map.get(sql)?;
+        if self.order.back().is_some_and(|k| k == sql) {
+            return Some(entry.clone());
         }
-        if let Some(pos) = self.order.iter().position(|k| k == sql) {
+        if let Some(pos) = self.order.iter().rposition(|k| k == sql) {
             if let Some(k) = self.order.remove(pos) {
                 self.order.push_back(k);
             }
         }
-        self.map.get(sql).cloned()
+        Some(entry.clone())
     }
 
     /// Insert, evicting the LRU entry if at capacity. Returns the evicted

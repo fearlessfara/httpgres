@@ -11,6 +11,8 @@ mod manager;
 mod params;
 mod row;
 mod session;
+mod stages;
+pub use stages::{measure_execution, ExecutionStages};
 mod stmt_cache;
 mod tls;
 mod wait;

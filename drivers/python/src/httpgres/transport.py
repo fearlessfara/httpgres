@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .errors import OperationalError, error_from_body
+from .errors import DatabaseError, OperationalError, error_from_body
 
 
 @dataclass
@@ -178,15 +178,17 @@ def coerce_cell(value: Any, oid: int) -> Any:
 
 def shape_result(raw: dict[str, Any]) -> QueryResult:
     fields = list(raw.get("fields") or [])
-    raw_rows = list(raw.get("rows") or [])
+    raw_rows = raw.get("rows") or []
+    columns = None
     rows: list[dict[str, Any]] = []
     for row in raw_rows:
         if isinstance(row, list):
-            obj: dict[str, Any] = {}
-            for i, field in enumerate(fields):
-                oid = int(field.get("dataTypeID") or 0)
-                obj[field["name"]] = coerce_cell(row[i] if i < len(row) else None, oid)
-            rows.append(obj)
+            if columns is None:
+                columns = [(i, field["name"], int(field.get("dataTypeID") or 0))
+                           for i, field in enumerate(fields)]
+            size = len(row)
+            rows.append({name: coerce_cell(row[i] if i < size else None, oid)
+                         for i, name, oid in columns})
         elif isinstance(row, dict):
             rows.append(row)
         else:
@@ -199,6 +201,23 @@ def shape_result(raw: dict[str, Any]) -> QueryResult:
         row_count=int(row_count) if row_count is not None else None,
         row_as_array=bool(raw.get("rowAsArray")),
     )
+
+
+def _read_results(raw: dict[str, Any], count: int) -> list[QueryResult | DatabaseError]:
+    results = raw.get("results")
+    if not isinstance(results, list) or len(results) != count:
+        raise OperationalError("unexpected read group result count")
+    out: list[QueryResult | DatabaseError] = []
+    for result in results:
+        if not isinstance(result, dict):
+            raise OperationalError("malformed read group result")
+        if isinstance(result.get("error"), dict):
+            out.append(error_from_body(result["error"]))
+        elif isinstance(result.get("rows"), list):
+            out.append(shape_result(result))
+        else:
+            raise OperationalError("malformed read group result")
+    return out
 
 
 class HttpTransport:
@@ -241,6 +260,18 @@ class HttpTransport:
         }
         raw = self._post(body, batch_headers=None, timeout=signal_timeout)
         return shape_result(raw)
+
+    def read_group(
+        self, queries: Sequence[tuple[str, Sequence[Any]]]
+    ) -> list[QueryResult | DatabaseError]:
+        if not queries:
+            raise ValueError("read group must be nonempty")
+        body = {"queries": [
+            {"query": q, "params": [encode_param(p) for p in params]}
+            for q, params in queries
+        ]}
+        raw = self._post(body, None, batch_size=len(queries), reads=True)
+        return _read_results(raw, len(queries))
 
     def execute_batch(
         self,
@@ -299,6 +330,7 @@ class HttpTransport:
         batch_headers: dict[str, str] | None,
         timeout: float | None = None,
         batch_size: Optional[int] = None,
+        reads: bool = False,
     ) -> dict[str, Any]:
         headers = {
             "content-type": "application/json",
@@ -309,10 +341,10 @@ class HttpTransport:
         }
         if batch_headers:
             headers.update(batch_headers)
-        started = time.perf_counter()
+        started = time.perf_counter() if self.on_diagnostics is not None else 0.0
         try:
             response = self._client.post(
-                self.endpoint,
+                self.endpoint + "/reads" if reads else self.endpoint,
                 headers=headers,
                 json=body,
                 timeout=timeout if timeout is not None else self.timeout,
@@ -320,12 +352,14 @@ class HttpTransport:
         except httpx.HTTPError as exc:
             raise OperationalError(f"Error connecting to database: {exc}") from exc
 
-        self._emit(started, response, batch_size)
-
-        if response.status_code == 200:
-            return response.json()
-        if response.status_code == 400:
-            raise error_from_body(response.json())
+        try:
+            if response.status_code == 200:
+                return response.json()
+            if response.status_code == 400:
+                raise error_from_body(response.json())
+        finally:
+            if self.on_diagnostics is not None:
+                self._emit(started, response, batch_size)
         raise OperationalError(
             f"Server error (HTTP status {response.status_code}): {response.text}"
         )
@@ -369,6 +403,18 @@ class AsyncHttpTransport:
         }
         raw = await self._post(body, None)
         return shape_result(raw)
+
+    async def read_group(
+        self, queries: Sequence[tuple[str, Sequence[Any]]]
+    ) -> list[QueryResult | DatabaseError]:
+        if not queries:
+            raise ValueError("read group must be nonempty")
+        body = {"queries": [
+            {"query": q, "params": [encode_param(p) for p in params]}
+            for q, params in queries
+        ]}
+        raw = await self._post(body, None, batch_size=len(queries), reads=True)
+        return _read_results(raw, len(queries))
 
     async def execute_batch(
         self,
@@ -424,6 +470,7 @@ class AsyncHttpTransport:
         body: dict[str, Any],
         batch_headers: dict[str, str] | None,
         batch_size: Optional[int] = None,
+        reads: bool = False,
     ) -> dict[str, Any]:
         headers = {
             "content-type": "application/json",
@@ -434,20 +481,22 @@ class AsyncHttpTransport:
         }
         if batch_headers:
             headers.update(batch_headers)
-        started = time.perf_counter()
+        started = time.perf_counter() if self.on_diagnostics is not None else 0.0
         try:
             response = await self._client.post(
-                self.endpoint, headers=headers, json=body
+                self.endpoint + "/reads" if reads else self.endpoint, headers=headers, json=body
             )
         except httpx.HTTPError as exc:
             raise OperationalError(f"Error connecting to database: {exc}") from exc
 
-        self._emit(started, response, batch_size)
-
-        if response.status_code == 200:
-            return response.json()
-        if response.status_code == 400:
-            raise error_from_body(response.json())
+        try:
+            if response.status_code == 200:
+                return response.json()
+            if response.status_code == 400:
+                raise error_from_body(response.json())
+        finally:
+            if self.on_diagnostics is not None:
+                self._emit(started, response, batch_size)
         raise OperationalError(
             f"Server error (HTTP status {response.status_code}): {response.text}"
         )

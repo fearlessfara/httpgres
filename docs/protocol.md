@@ -201,3 +201,9 @@ Configurable via CLI / env:
 - Wrong passwords never receive a connection from a pool authenticated under a different password for the same username.
 - Upstream host/port come only from server configuration (SSRF protection).
 - WebSocket `?address=` (Neon) is ignored for routing; sessions are never multiplexed.
+
+## Independent reads
+
+`POST /sql/reads` uses the SQL authentication headers and accepts a nonempty `queries` array in the existing Neon batch shape. It shares the configured request size, statement count, deadline and aggregate response limits. Each statement runs sequentially in a separate PostgreSQL read-only transaction that is rolled back before the next statement. The connection is marked dirty for recycling. No shared snapshot or atomicity is promised. Only use stateless independent queries. Session-level effects such as advisory locks may survive transaction boundaries.
+
+The response is an ordered `results` array containing normal Neon results or an object with an `error` key holding the PostgreSQL error body. Whole-request failures include authentication, timeout, connection failure, rollback failure and exceeding the aggregate response limit. This route does not interpret transaction options. Existing `POST /sql` batches remain atomic.

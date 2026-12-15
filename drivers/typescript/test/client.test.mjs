@@ -112,3 +112,37 @@ test("abort cancels in-flight request", async () => {
     (err) => err instanceof HttpgresError,
   );
 });
+
+test("grouped reads isolate SQL errors and use read-only transactions", async () => {
+  const sql = httpgres(DATABASE_URL, { endpoint: ENDPOINT });
+  const read = sql.readGroup();
+  const [a, b, c] = await Promise.allSettled([
+    read("SELECT $1::int AS n", [7]),
+    read("SELECT 1/0"),
+    read("SHOW transaction_read_only"),
+  ]);
+  assert.deepEqual(a.value, [{ n: 7 }]);
+  assert.equal(b.reason.code, "22012");
+  assert.deepEqual(c.value, [{ transaction_read_only: "on" }]);
+  assert.deepEqual(await sql`SELECT 1 AS n`, [{ n: 1 }]);
+});
+
+test("WebSocket pool reuses a backend after transactional rollback", {
+  skip: typeof WebSocket === "undefined",
+}, async () => {
+  const { createPool, transaction } = await import("../dist/ws.js");
+  const pool = createPool({
+    connectionString: DATABASE_URL,
+    endpoint: `ws://127.0.0.1:${GATEWAY_PORT}/v2`,
+    max: 1,
+    webSocketConstructor: WebSocket,
+  });
+  try {
+    const pid = async client => (await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    const original = await transaction(pool, pid);
+    await assert.rejects(transaction(pool, c => c.query("SELECT 1/0")), { code: "22012" });
+    assert.equal(await transaction(pool, pid), original);
+  } finally {
+    await pool.end();
+  }
+});
