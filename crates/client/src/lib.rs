@@ -53,6 +53,34 @@ struct BatchRequest<'a> {
     queries: Vec<SqlRequest<'a>>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ReadOutcome {
+    Success(SingleResponse),
+    Failure { error: Box<NeonErrorBody> },
+}
+
+#[derive(serde::Deserialize)]
+struct GroupResponse {
+    results: Vec<ReadOutcome>,
+}
+
+impl GroupResponse {
+    fn decode(self, count: usize, array_mode: bool) -> Result<Vec<Result<QueryResult>>> {
+        if self.results.len() != count {
+            return Err(Error::Config("unexpected read group result count".into()));
+        }
+        Ok(self
+            .results
+            .into_iter()
+            .map(|item| match item {
+                ReadOutcome::Success(raw) => Ok(raw.into_result(array_mode)),
+                ReadOutcome::Failure { error } => Err(DbError::from(*error).into()),
+            })
+            .collect())
+    }
+}
+
 /// Async HTTPgres HTTP SQL client.
 #[derive(Clone)]
 pub struct Client {
@@ -91,7 +119,9 @@ impl Client {
         options: &QueryOptions,
     ) -> Result<QueryResult> {
         let body = SqlRequest { query, params };
-        let raw: SingleResponse = self.post_sql(&body, None, options, None).await?;
+        let raw: SingleResponse = self
+            .post_sql(&self.endpoint, &body, None, options, None)
+            .await?;
         Ok(raw.into_result(options.array_mode))
     }
 
@@ -118,6 +148,7 @@ impl Client {
         };
         let raw: BatchResponse = self
             .post_sql(
+                &self.endpoint,
                 &body,
                 Some(options),
                 &QueryOptions::default(),
@@ -131,8 +162,32 @@ impl Client {
             .collect())
     }
 
+    /// Stateless independent reads in request order. SQL errors are per item.
+    /// The outer error covers transport, deadline and whole-group failures.
+    pub async fn read_group(
+        &self,
+        queries: &[(&str, Vec<Value>)],
+        options: &QueryOptions,
+    ) -> Result<Vec<Result<QueryResult>>> {
+        if queries.is_empty() {
+            return Err(Error::Config("read group must be nonempty".into()));
+        }
+        let body = BatchRequest {
+            queries: queries
+                .iter()
+                .map(|(query, params)| SqlRequest { query, params })
+                .collect(),
+        };
+        let endpoint = format!("{}/reads", self.endpoint);
+        let raw: GroupResponse = self
+            .post_sql(&endpoint, &body, None, options, Some(queries.len()))
+            .await?;
+        raw.decode(queries.len(), options.array_mode)
+    }
+
     async fn post_sql<T: serde::de::DeserializeOwned>(
         &self,
+        endpoint: &str,
         body: &impl serde::Serialize,
         batch: Option<&BatchOptions>,
         query_opts: &QueryOptions,
@@ -169,7 +224,7 @@ impl Client {
         }
 
         let started = self.on_diagnostics.as_ref().map(|_| Instant::now());
-        let mut req = self.http.post(&self.endpoint).headers(headers).json(body);
+        let mut req = self.http.post(endpoint).headers(headers).json(body);
         if let Some(timeout) = query_opts.timeout {
             req = req.timeout(timeout);
         }
@@ -345,6 +400,14 @@ mod tests {
                 assert_eq!(rows[0][0], "7");
             }
         }
+    }
+
+    #[test]
+    fn independent_results_preserve_sqlstate_and_order() {
+        let raw: GroupResponse = serde_json::from_str(r#"{"results":[{"error":{"code":"22012","message":"division by zero"}},{"fields":[],"rows":[],"command":"SELECT","rowCount":0}]}"#).unwrap();
+        let results = raw.decode(2, false).unwrap();
+        assert_eq!(results[0].as_ref().unwrap_err().sqlstate(), Some("22012"));
+        assert_eq!(results[1].as_ref().unwrap().row_count, Some(0));
     }
 
     #[test]

@@ -93,3 +93,14 @@ test("transactions never replay work and discard ambiguous sessions",async()=>{
     assert.equal(calls.filter(c=>c==="work").length,fail==="BEGIN"?0:1);
   }
 });
+
+test("size bounds use UTF-8 and do not replay multi-request reads", async () => {
+  const bodies = [];
+  const read = httpgres(uri, { fetch: async (_, init) => {
+    bodies.push(init.body);
+    return respond({results: [result]});
+  }}).readGroup({maxBytes: 80});
+  await Promise.all([read("SELECT $1",["東京"]), read("SELECT $1",["東京"])]);
+  assert.equal(bodies.length, 2);
+  assert.ok(bodies.every(body => Buffer.byteLength(body) <= 80));
+});

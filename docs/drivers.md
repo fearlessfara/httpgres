@@ -84,3 +84,11 @@ DB-API 2.0 cursors, sync + async, atomic `execute_batch`. SQLAlchemy dialect: `p
 | `LISTEN` / `COPY` / cursors | No — use WS / bridge |
 
 Transport matrix: [http-vs-websocket.md](http-vs-websocket.md).
+
+## Independent stateless reads
+
+The optional read grouping API targets `POST /sql/reads`. It requires a gateway with that route. Each member has its own transaction and SQL outcome. A group uses one network request and serial server execution. Compare with concurrent HTTP for your own workload before adopting it. For writes and shared snapshots use the existing transaction API.
+
+- TypeScript creates a request-scoped queue with `const read = sql.readGroup()`. Concurrent calls such as `read("SELECT $1::int", [1])` join that queue. See the [TypeScript examples](../drivers/typescript/README.md) for limits, cancellation and optional WebSocket pooling.
+- Rust accepts `client.read_group(&queries, &QueryOptions::default()).await`, where queries have the same type as in `batch`. The outer result reports request failures. Each inner result is a query result or SQL error.
+- Python accepts `conn.read_group([("SELECT $1::int", [1]), ("SELECT 1/0", [])])`, with the same API on async connections using `await`. Use PostgreSQL placeholders. Each returned item is a QueryResult or DatabaseError instance. Whole-request errors raise normally.

@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from .cursor import AsyncCursor, Cursor
-from .errors import InterfaceError, NotSupportedError
-from .transport import AsyncHttpTransport, HttpTransport
+from .errors import DatabaseError, InterfaceError, NotSupportedError
+from .transport import AsyncHttpTransport, HttpTransport, QueryResult
 
 
 def connect(
@@ -79,6 +79,11 @@ class Connection:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
+    def read_group(self, statements: list[tuple[str, Any]]) -> list[QueryResult | DatabaseError]:
+        """Independent reads using PostgreSQL $1 placeholders. Errors are returned per item."""
+        self._ensure_open()
+        return self._transport.read_group(statements)
+
     def execute_batch(
         self,
         statements: list[tuple[str, Any]],
@@ -121,6 +126,11 @@ class AsyncConnection:
 
     async def __aexit__(self, *exc: object) -> None:
         await self.close()
+
+    async def read_group(self, statements: list[tuple[str, Any]]) -> list[QueryResult | DatabaseError]:
+        """Independent reads using PostgreSQL $1 placeholders. Errors are returned per item."""
+        self._ensure_open()
+        return await self._transport.read_group(statements)
 
     async def execute_batch(
         self,

@@ -1196,3 +1196,19 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod read_group_tests {
+    use super::*;
+    #[test]
+    fn group_envelope_checks_the_aggregate_limit_before_appending() {
+        let mut out = Vec::new();
+        append_read_fragment(&mut out, br#"{"results":["#, 14).unwrap();
+        append_read_fragment(&mut out, b"]}", 14).unwrap();
+        assert!(matches!(
+            append_read_fragment(&mut out, b"x", 14),
+            Err(ExecuteError::ResponseTooLarge)
+        ));
+        assert_eq!(out, br#"{"results":[]}"#);
+    }
+}

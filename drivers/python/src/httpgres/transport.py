@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .errors import OperationalError, error_from_body
+from .errors import DatabaseError, OperationalError, error_from_body
 
 
 @dataclass
@@ -203,6 +203,23 @@ def shape_result(raw: dict[str, Any]) -> QueryResult:
     )
 
 
+def _read_results(raw: dict[str, Any], count: int) -> list[QueryResult | DatabaseError]:
+    results = raw.get("results")
+    if not isinstance(results, list) or len(results) != count:
+        raise OperationalError("unexpected read group result count")
+    out: list[QueryResult | DatabaseError] = []
+    for result in results:
+        if not isinstance(result, dict):
+            raise OperationalError("malformed read group result")
+        if isinstance(result.get("error"), dict):
+            out.append(error_from_body(result["error"]))
+        elif isinstance(result.get("rows"), list):
+            out.append(shape_result(result))
+        else:
+            raise OperationalError("malformed read group result")
+    return out
+
+
 class HttpTransport:
     def __init__(
         self,
@@ -243,6 +260,18 @@ class HttpTransport:
         }
         raw = self._post(body, batch_headers=None, timeout=signal_timeout)
         return shape_result(raw)
+
+    def read_group(
+        self, queries: Sequence[tuple[str, Sequence[Any]]]
+    ) -> list[QueryResult | DatabaseError]:
+        if not queries:
+            raise ValueError("read group must be nonempty")
+        body = {"queries": [
+            {"query": q, "params": [encode_param(p) for p in params]}
+            for q, params in queries
+        ]}
+        raw = self._post(body, None, batch_size=len(queries), reads=True)
+        return _read_results(raw, len(queries))
 
     def execute_batch(
         self,
@@ -301,6 +330,7 @@ class HttpTransport:
         batch_headers: dict[str, str] | None,
         timeout: float | None = None,
         batch_size: Optional[int] = None,
+        reads: bool = False,
     ) -> dict[str, Any]:
         headers = {
             "content-type": "application/json",
@@ -314,7 +344,7 @@ class HttpTransport:
         started = time.perf_counter() if self.on_diagnostics is not None else 0.0
         try:
             response = self._client.post(
-                self.endpoint,
+                self.endpoint + "/reads" if reads else self.endpoint,
                 headers=headers,
                 json=body,
                 timeout=timeout if timeout is not None else self.timeout,
@@ -374,6 +404,18 @@ class AsyncHttpTransport:
         raw = await self._post(body, None)
         return shape_result(raw)
 
+    async def read_group(
+        self, queries: Sequence[tuple[str, Sequence[Any]]]
+    ) -> list[QueryResult | DatabaseError]:
+        if not queries:
+            raise ValueError("read group must be nonempty")
+        body = {"queries": [
+            {"query": q, "params": [encode_param(p) for p in params]}
+            for q, params in queries
+        ]}
+        raw = await self._post(body, None, batch_size=len(queries), reads=True)
+        return _read_results(raw, len(queries))
+
     async def execute_batch(
         self,
         queries: Sequence[tuple[str, Sequence[Any]]],
@@ -428,6 +470,7 @@ class AsyncHttpTransport:
         body: dict[str, Any],
         batch_headers: dict[str, str] | None,
         batch_size: Optional[int] = None,
+        reads: bool = False,
     ) -> dict[str, Any]:
         headers = {
             "content-type": "application/json",
@@ -441,7 +484,7 @@ class AsyncHttpTransport:
         started = time.perf_counter() if self.on_diagnostics is not None else 0.0
         try:
             response = await self._client.post(
-                self.endpoint, headers=headers, json=body
+                self.endpoint + "/reads" if reads else self.endpoint, headers=headers, json=body
             )
         except httpx.HTTPError as exc:
             raise OperationalError(f"Error connecting to database: {exc}") from exc
